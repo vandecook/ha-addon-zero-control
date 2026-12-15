@@ -1,7 +1,7 @@
 import os
 import sys
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "zero_control", "app"))
 from controller import Config, Measurements, decide, house_load  # noqa: E402
 
 CFG = Config(target_feed_in_w=750, ramp_up_w_per_step=100, ramp_up_delay_s=30)  # altes Verhalten

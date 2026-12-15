@@ -3,7 +3,7 @@
 Aufruf: python -I sim_warmwasser.py [csv] [volumen_l]
 """
 import csv, sys, datetime as dt
-from app.warmwasser import (WWConfig, DemandProfile, HeatRateEstimator, decide,
+from zero_control.app.warmwasser import (WWConfig, DemandProfile, HeatRateEstimator, decide,
                             liters_to_dt, heat_energy_kwh)
 
 CSV = r"C:/Users/kh/Downloads/warmwassersimulation.csv"

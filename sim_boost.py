@@ -4,7 +4,7 @@ Wahrheit: Verdichter-Stopp = Leistung < 300 W. Vorhersage: StopEstimator (T-basi
 Aufruf: python sim_boost.py [data/leistung_5s.json]   (5-s-Raster Gesamtleistung L1+L2+L3, Pumpe, Verdichter)
 """
 import json, statistics as st, sys
-sys.path.insert(0, "app")
+sys.path.insert(0, "zero_control/app")
 from warmwasser import BoostConfig, StopEstimator
 
 PW = sys.argv[1] if len(sys.argv) > 1 else "data/leistung_5s.json"

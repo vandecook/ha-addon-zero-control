@@ -1,7 +1,7 @@
 """Beobachter auf den aufgezeichneten Daten laufen lassen (5-s-Takt) und Ergebnis zusammenfassen.
 python replay_observer.py"""
 import json, sys, statistics as st
-sys.path.insert(0, "app")
+sys.path.insert(0, "zero_control/app")
 from ww_observer import WWObserver, ObsConfig
 
 pw = json.load(open("data/leistung_5s.json")); td = json.load(open("data/temperatur_1min.json"))
