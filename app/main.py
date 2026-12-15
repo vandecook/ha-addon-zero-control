@@ -1,0 +1,360 @@
+"""Add-on-Einstiegspunkt: Regelschleife (Thread) + Ingress-Weboberfläche."""
+import json
+import os
+import re
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import requests
+
+from controller import Config, Measurements, decide
+from ww_observer import ObsConfig, WWObserver
+
+API = "http://supervisor/core/api"
+HEADERS = {"Authorization": f"Bearer {os.environ.get('SUPERVISOR_TOKEN', '')}",
+           "Content-Type": "application/json"}
+CONFIG_FILE = os.environ.get("DYN_CONFIG_FILE", "/data/ui_config.json")
+WW_FILE = os.environ.get("DYN_WW_FILE", "/data/ww_history.json")
+UI_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
+ENTITY_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
+
+DEFAULTS = {
+    "dry_run": True,
+    "interval_s": 5,
+    "grid_limit_w": 800,
+    "safety_margin_w": 50,
+    "target_feed_in_w": 0,
+    "inverter_min_w": 100,
+    "inverter_max_w": 1600,
+    "ramp_up_w_per_step": 200,
+    "ramp_up_delay_s": 10,
+    "limit_mode": "mqtt",
+    "mqtt_topic": "solar_main/powerlimiter/cmd/upper_power_limit",
+    "limit_entity": "number.dynamic_power_limiter_total_upper_power_limit",
+    "sensor_grid_out": "sensor.amis_main_active_power_out",
+    "sensor_grid_in": "sensor.amis_main_active_power_in",
+    "sensor_inverter_ac": ["sensor.hoymiles_1600_4t_power"],
+    "sensor_inverter_uncontrolled": ["sensor.hoymiles_400_1t_power"],
+    "sensors_observed_loads": ["sensor.e10_lwz303_active_power_in",
+                               "sensor.galerie_samsung_klima_outdoor_instantaneous_power"],
+    "sensors_observed_states": ["binary_sensor.erdgeschoss_technikraum_lwz303_verdichter",
+                                "binary_sensor.erdgeschoss_technikraum_lwz303_abtauen",
+                                "binary_sensor.wp_heizen_aktiv",
+                                "binary_sensor.wp_warmwasser_aktiv"],
+    # Warmwasser-Beobachtung (Stufe 1, nur lesend)
+    "ww_enabled": True,
+    "ww_interval_s": 5,
+    "ww_entity_temp": "sensor.erdgeschoss_technikraum_lwz303_warmwasser_isttemperatur",
+    "ww_entity_soll": "sensor.erdgeschoss_technikraum_lwz303_warmwasser_sollwert_aktuell",
+    "ww_entity_pump": "binary_sensor.erdgeschoss_technikraum_lwz303_warmwasserpumpe",
+    "ww_entity_comp": "binary_sensor.erdgeschoss_technikraum_lwz303_verdichter",
+    "ww_publish": True,
+    "ww_out_running": "binary_sensor.ww_schaetzer_laeuft",
+    "ww_out_remaining": "sensor.ww_schaetzer_restzeit",
+    "ww_entities_power": ["sensor.e10_lwz303_active_power_in_l1", "sensor.e10_lwz303_active_power_in_l2",
+                          "sensor.e10_lwz303_active_power_in_l3"],
+}
+NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w": (0, 1000), "target_feed_in_w": (0, 5000),
+              "inverter_min_w": (0, 5000), "inverter_max_w": (0, 5000),
+              "ramp_up_w_per_step": (10, 1000), "ramp_up_delay_s": (0, 600),
+              "ww_interval_s": (1, 60)}
+ENTITY_KEYS = ["sensor_grid_out", "sensor_grid_in", "limit_entity", "ww_entity_temp", "ww_entity_soll",
+               "ww_entity_pump", "ww_entity_comp", "ww_out_running", "ww_out_remaining"]
+LIST_KEYS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states",
+             "ww_entities_power"]
+
+lock = threading.Lock()
+status = {"ts": None, "msg": "startet ...", "dry_run": True}
+ww_status = {"enabled": False, "msg": "startet ..."}
+_entity_cache = {"ts": 0, "data": []}
+
+
+# ---------- Konfiguration ----------
+def load_config() -> dict:
+    cfg = dict(DEFAULTS)
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            cfg.update({k: v for k, v in json.load(f).items() if k in DEFAULTS})
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
+def validate(new: dict) -> dict:
+    """Prüft UI-Eingabe; wirft ValueError mit lesbarer Meldung."""
+    out = {}
+    for k in DEFAULTS:
+        if k not in new:
+            raise ValueError(f"Feld fehlt: {k}")
+        v = new[k]
+        if k in ("dry_run", "ww_enabled", "ww_publish"):
+            if not isinstance(v, bool):
+                raise ValueError(f"{k} muss ein Schalter sein")
+        elif k in NUM_RANGES:
+            lo, hi = NUM_RANGES[k]
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+                raise ValueError(f"{k}: Wert zwischen {lo} und {hi} nötig")
+        elif k == "limit_mode":
+            if v not in ("mqtt", "entity"):
+                raise ValueError("limit_mode: mqtt oder entity")
+        elif k == "mqtt_topic":
+            if not isinstance(v, str) or not v.strip() or len(v) > 200:
+                raise ValueError("mqtt_topic ungültig")
+        elif k in ENTITY_KEYS:
+            if not isinstance(v, str) or not ENTITY_RE.match(v):
+                raise ValueError(f"{k}: ungültige Entity-ID")
+        elif k in LIST_KEYS:
+            if not isinstance(v, list) or not all(isinstance(e, str) and ENTITY_RE.match(e) for e in v):
+                raise ValueError(f"{k}: ungültige Entity-ID in Liste")
+            if k == "sensor_inverter_ac" and not v:
+                raise ValueError("Mindestens ein WR-Sensor nötig")
+        out[k] = v
+    if out["inverter_min_w"] > out["inverter_max_w"]:
+        raise ValueError("WR-Minimum darf nicht über dem Maximum liegen")
+    if out["safety_margin_w"] >= out["grid_limit_w"] and out["grid_limit_w"] > 0:
+        raise ValueError("Sicherheitsbereich muss kleiner als das Netz-Limit sein")
+    if out["target_feed_in_w"] > out["grid_limit_w"] - out["safety_margin_w"]:
+        raise ValueError("Ziel-Einspeisung darf höchstens Netz-Limit minus Sicherheitsbereich sein")
+    return out
+
+
+def save_config(cfg: dict) -> None:
+    tmp = CONFIG_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    os.replace(tmp, CONFIG_FILE)
+
+
+# ---------- Home Assistant ----------
+def get_w(entity_id: str):
+    """Sensorwert als float, None wenn unavailable/unknown."""
+    try:
+        r = requests.get(f"{API}/states/{entity_id}", headers=HEADERS, timeout=5)
+        r.raise_for_status()
+        return float(r.json()["state"])
+    except (requests.RequestException, ValueError, KeyError):
+        return None
+
+
+def get_state(entity_id: str) -> str:
+    try:
+        r = requests.get(f"{API}/states/{entity_id}", headers=HEADERS, timeout=5)
+        r.raise_for_status()
+        return r.json()["state"]
+    except (requests.RequestException, KeyError):
+        return "?"
+
+
+def set_limit(o: dict, watts: int) -> None:
+    if o["limit_mode"] == "mqtt":
+        requests.post(f"{API}/services/mqtt/publish", headers=HEADERS, timeout=5,
+                      json={"topic": o["mqtt_topic"], "payload": str(watts)}).raise_for_status()
+    else:
+        requests.post(f"{API}/services/number/set_value", headers=HEADERS, timeout=5,
+                      json={"entity_id": o["limit_entity"], "value": watts}).raise_for_status()
+
+
+def list_entities() -> list:
+    if time.time() - _entity_cache["ts"] > 60:
+        try:
+            r = requests.get(f"{API}/states", headers=HEADERS, timeout=10)
+            r.raise_for_status()
+            _entity_cache["data"] = sorted(
+                ({"id": s["entity_id"], "name": s["attributes"].get("friendly_name", ""),
+                  "state": s["state"]} for s in r.json()
+                 if s["entity_id"].split(".")[0] in ("sensor", "binary_sensor", "number")),
+                key=lambda e: e["id"])
+            _entity_cache["ts"] = time.time()
+        except requests.RequestException:
+            pass
+    return _entity_cache["data"]
+
+
+# ---------- Regelschleife ----------
+def control_loop() -> None:
+    prev, last_change = None, 0.0
+    while True:
+        o = load_config()
+        cfg = Config(o["grid_limit_w"], o["safety_margin_w"], o["target_feed_in_w"],
+                     o["inverter_min_w"], o["inverter_max_w"],
+                     o["ramp_up_w_per_step"], o["ramp_up_delay_s"])
+        if prev is None:
+            prev = float(cfg.inverter_min_w)  # konservativ starten
+        grid_out, grid_in = get_w(o["sensor_grid_out"]), get_w(o["sensor_grid_in"])
+        # WR nachts/offline "unavailable" = 0 W (kein Fail-safe)
+        inv = sum(get_w(e) or 0.0 for e in o["sensor_inverter_ac"])
+        unc = sum(get_w(e) or 0.0 for e in o["sensor_inverter_uncontrolled"])
+        if grid_out is None or grid_in is None:
+            msg = "Messwert AMIS fehlt -> Fail-safe Minimum"
+            if prev != cfg.inverter_min_w and not o["dry_run"]:
+                try:
+                    set_limit(o, int(cfg.inverter_min_w))
+                except requests.RequestException as e:
+                    msg += f" (Setzen fehlgeschlagen: {e})"
+            prev, last_change = float(cfg.inverter_min_w), time.time()
+            with lock:
+                status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=prev)
+            time.sleep(o["interval_s"])
+            continue
+        observed = {e: get_w(e) for e in o["sensors_observed_loads"]}
+        observed.update({e: get_state(e) for e in o["sensors_observed_states"]})
+        d = decide(Measurements(grid_out, grid_in, inv, unc, observed), cfg, prev,
+                   time.time() - last_change)
+        new = int(round(d.limit_w))
+        msg = d.reason
+        if new != int(prev):
+            print(f"{d.reason}: {int(prev)} -> {new} W | Netto-Out {d.net_out_w:.0f} W, "
+                  f"Hauslast {d.house_load_w:.0f} W, beobachtet {observed}", flush=True)
+            try:
+                if not o["dry_run"]:
+                    set_limit(o, new)
+                prev, last_change = float(new), time.time()
+            except requests.RequestException as e:
+                msg = f"Setzen fehlgeschlagen: {e}"
+        with lock:
+            status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=prev,
+                          grid_out_w=grid_out, grid_in_w=grid_in, inverter_w=inv + unc,
+                          house_load_w=d.house_load_w, net_out_w=d.net_out_w,
+                          ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed)
+        time.sleep(o["interval_s"])
+
+
+# ---------- Warmwasser-Beobachtung (Stufe 1: nur lesend, beeinflusst die Regelung nicht) ----------
+def _bin(entity_id: str):
+    st = get_state(entity_id)
+    return True if st == "on" else False if st == "off" else None
+
+
+def publish_ww(o: dict, snap: dict, last: dict) -> None:
+    """Schätzer-Urteil als HA-Entitäten (Läuft / läuft nicht + Restzeit) für Historie-Überlagerung.
+    Schreibt nur bei Änderung; Attribute bewusst stabil, damit der Recorder nicht zugemüllt wird."""
+    run = bool(snap.get("est_running"))
+    rem = snap.get("est_remaining_min")
+    items = [
+        (o["ww_out_running"], "on" if run else "off",
+         {"friendly_name": "WW-Schätzer: Aufbereitung läuft", "device_class": "running"}),
+        (o["ww_out_remaining"], str(round(rem, 1)) if rem is not None else "0",
+         {"friendly_name": "WW-Schätzer: Restzeit", "unit_of_measurement": "min", "state_class": "measurement"}),
+    ]
+    for eid, state, attrs in items:
+        if last.get(eid) == state:
+            continue
+        try:
+            requests.post(f"{API}/states/{eid}", headers=HEADERS, timeout=5,
+                          json={"state": state, "attributes": attrs}).raise_for_status()
+            last[eid] = state
+        except requests.RequestException as e:
+            print(f"WW-Sensor {eid} nicht veröffentlicht: {e}", flush=True)
+
+
+def _load_ww_history() -> dict:
+    try:
+        with open(WW_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_ww_history(obs: WWObserver) -> None:
+    try:
+        tmp = WW_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(obs.history(), f)
+        os.replace(tmp, WW_FILE)
+    except OSError as e:
+        print(f"WW-Verlauf nicht gespeichert: {e}", flush=True)
+
+
+def ww_loop() -> None:
+    obs, n_phases, published = None, 0, {}
+    while True:
+        o = load_config()
+        try:
+            if not o["ww_enabled"]:
+                with lock:
+                    ww_status.clear(); ww_status.update(enabled=False, msg="deaktiviert")
+                time.sleep(5)
+                continue
+            if obs is None:
+                obs = WWObserver(ObsConfig(), _load_ww_history()); n_phases = len(obs.phases)
+            now = time.time()
+            ps = [get_w(e) for e in o["ww_entities_power"]]
+            power = sum(p for p in ps if p is not None) if any(p is not None for p in ps) else None
+            obs.update(now, get_w(o["ww_entity_temp"]), get_w(o["ww_entity_soll"]),
+                       _bin(o["ww_entity_pump"]), _bin(o["ww_entity_comp"]), power)
+            snap = obs.snapshot(now)
+            with lock:
+                ww_status.clear(); ww_status.update(snap, enabled=True, msg="ok")
+            if o["ww_publish"]:
+                publish_ww(o, snap, published)
+            if len(obs.phases) != n_phases:             # Phase abgeschlossen
+                n_phases = len(obs.phases)
+                p = obs.phases[-1]
+                print(f"WW-Phase: {p['dur_min']} min, {p['t_start']}->{p['t_end']} °C, Rate {p['rate_k_h']} K/h, "
+                      f"Leistung {p['p_mean_w']} W, {p['klass']}, Fehler Pumpe-aus {p['pred_err_s']}", flush=True)
+                _save_ww_history(obs)
+        except Exception as e:  # Beobachtung darf die Regelung nie beeinflussen
+            print(f"WW-Beobachtung Fehler: {e!r}", flush=True)
+            with lock:
+                ww_status.update(msg=f"Fehler: {e}")
+        time.sleep(max(1, o["ww_interval_s"]))
+
+
+# ---------- Weboberfläche (Ingress) ----------
+class Handler(BaseHTTPRequestHandler):
+    def _send(self, code, body, ctype="application/json"):
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        path = self.path.split("?")[0].rstrip("/")
+        if path in ("", "/index.html"):
+            with open(UI_FILE, "rb") as f:
+                self._send(200, f.read(), "text/html; charset=utf-8")
+        elif path.endswith("/api/config"):
+            self._send(200, load_config())
+        elif path.endswith("/api/status"):
+            with lock:
+                self._send(200, dict(status))
+        elif path.endswith("/api/ww"):
+            with lock:
+                self._send(200, dict(ww_status))
+        elif path.endswith("/api/entities"):
+            self._send(200, list_entities())
+        else:
+            self._send(404, {"error": "nicht gefunden"})
+
+    def do_POST(self):
+        if not self.path.split("?")[0].endswith("/api/config"):
+            return self._send(404, {"error": "nicht gefunden"})
+        try:
+            length = int(self.headers.get("Content-Length", 0))
+            if length > 100_000:
+                raise ValueError("Anfrage zu groß")
+            cfg = validate(json.loads(self.rfile.read(length)))
+            save_config(cfg)
+            self._send(200, {"ok": True, "config": cfg})
+        except (ValueError, TypeError) as e:
+            self._send(400, {"ok": False, "error": str(e)})
+
+    def log_message(self, *args):
+        pass
+
+
+def main() -> None:
+    cfg = load_config()
+    print(f"Start: Limit {cfg['grid_limit_w']} W, Reserve {cfg['safety_margin_w']} W, Ziel {cfg['target_feed_in_w']} W, "
+          f"dry_run={cfg['dry_run']}", flush=True)
+    threading.Thread(target=control_loop, daemon=True).start()
+    threading.Thread(target=ww_loop, daemon=True).start()
+    ThreadingHTTPServer(("0.0.0.0", 8099), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

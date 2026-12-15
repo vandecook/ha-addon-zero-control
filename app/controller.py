@@ -1,0 +1,70 @@
+"""Regelkern: reine Funktionen, ohne HA-Abhängigkeit (gut testbar)."""
+from dataclasses import dataclass, field
+
+
+@dataclass
+class Config:
+    grid_limit_w: float = 800        # harte Obergrenze Netzbetreiber (AMIS Out)
+    safety_margin_w: float = 50      # Sicherheitsbereich unter der harten Grenze
+    target_feed_in_w: float = 0      # Regelziel Einspeisung (0 = Nulleinspeisung)
+    inverter_min_w: float = 100
+    inverter_max_w: float = 1600
+    ramp_up_w_per_step: float = 200
+    ramp_up_delay_s: float = 10
+
+
+@dataclass
+class Measurements:
+    grid_out_w: float                # Einspeisung ins Netz (>=0)
+    grid_in_w: float                 # Bezug aus dem Netz (>=0)
+    inverter_ac_w: float             # AC-Leistung der geregelten WR (HMS-1600)
+    uncontrolled_ac_w: float = 0.0   # AC-Leistung ungeregelter WR (HMS-400), nur Bilanz
+    observed_loads_w: dict = field(default_factory=dict)  # WP, Klima ... (nur Beobachtung)
+
+
+@dataclass
+class Decision:
+    limit_w: float
+    house_load_w: float
+    net_out_w: float
+    reason: str
+
+
+def house_load(m: Measurements) -> float:
+    """Hausverbrauch aus Bilanz: WR-Leistung (HMS-1600 + HMS-400, Noah hängt DC am 1600) - Netto-Einspeisung."""
+    net_out = m.grid_out_w - m.grid_in_w
+    return max(m.inverter_ac_w + m.uncontrolled_ac_w - net_out, 0.0)
+
+
+def decide(m: Measurements, cfg: Config, prev_limit_w: float,
+           seconds_since_change: float) -> Decision:
+    net_out = m.grid_out_w - m.grid_in_w
+    load = house_load(m)
+    # Regelziel, aber nie über (harte Grenze - Sicherheitsbereich)
+    ceiling = min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w)
+    # Soll-Erzeugung gesamt = Hauslast + Ziel-Einspeisung; Anteil der ungeregelten WR abziehen
+    target = ceiling + load - m.uncontrolled_ac_w
+    target = min(max(target, cfg.inverter_min_w), cfg.inverter_max_w)
+
+    # Notbremse: Einspeisung über dem Limit -> sofort um Überschreitung (+Reserve) senken.
+    if m.grid_out_w > cfg.grid_limit_w:
+        cut = prev_limit_w - (m.grid_out_w - ceiling)
+        new = min(target, max(cut, cfg.inverter_min_w))
+        return Decision(new, load, net_out, "NOTBREMSE: Einspeisung > Limit")
+
+    if target < prev_limit_w:  # runter immer sofort
+        return Decision(target, load, net_out, "runter (Last gesunken)")
+
+    if target > prev_limit_w:  # rauf gedämpft
+        if seconds_since_change < cfg.ramp_up_delay_s:
+            return Decision(prev_limit_w, load, net_out, "halten (Anstiegsverzögerung)")
+        # Schrittbegrenzung: Springt der WR nach dem Schritt sofort auf das neue Limit,
+        # darf die Einspeisung die harte Grenze (minus Sicherheitsbereich) nicht überschreiten.
+        hard = cfg.grid_limit_w - cfg.safety_margin_w
+        safe_max = m.inverter_ac_w + hard - max(net_out, 0.0) if net_out > 0 else m.inverter_ac_w + hard
+        new = min(target, prev_limit_w + cfg.ramp_up_w_per_step, safe_max)
+        if new <= prev_limit_w:
+            return Decision(prev_limit_w, load, net_out, "halten (Schritt würde Netz-Limit reißen)")
+        return Decision(new, load, net_out, "rauf (Rampe)")
+
+    return Decision(prev_limit_w, load, net_out, "unverändert")

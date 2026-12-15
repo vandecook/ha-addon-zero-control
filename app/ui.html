@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Leistungsanpassung</title>
+<style>
+  :root { color-scheme: light dark; --b:#8886; --ac:#03a9f4; }
+  body { font:14px system-ui,sans-serif; margin:0; padding:16px; max-width:900px; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  h2 { font-size:15px; margin:0 0 8px; }
+  section { border:1px solid var(--b); border-radius:8px; padding:12px; margin-bottom:14px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); gap:10px; }
+  label { display:flex; flex-direction:column; gap:3px; font-size:12px; }
+  input, select { font:inherit; padding:6px; border:1px solid var(--b); border-radius:4px; background:transparent; color:inherit; }
+  .kv { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; }
+  .kv div { border:1px solid var(--b); border-radius:6px; padding:6px 8px; }
+  .kv b { display:block; font-size:18px; }
+  .chip { display:inline-flex; align-items:center; gap:6px; border:1px solid var(--b); border-radius:14px; padding:2px 4px 2px 10px; margin:2px; }
+  .chip button { border:0; background:none; color:inherit; cursor:pointer; font-size:16px; }
+  .row { display:flex; gap:6px; margin-top:6px; }
+  .row input { flex:1; }
+  button.main { background:var(--ac); color:#fff; border:0; border-radius:6px; padding:9px 18px; font:inherit; cursor:pointer; }
+  .banner { padding:8px 12px; border-radius:6px; margin-bottom:12px; font-weight:600; }
+  .dry { background:#ffb30033; } .live { background:#f4433633; }
+  #msg { margin-left:10px; } .err { color:#e53935; } .ok { color:#43a047; }
+  small { opacity:.7; }
+  .state { font-size:22px; font-weight:700; margin-bottom:8px; }
+  .bar { position:relative; height:14px; border:1px solid var(--b); border-radius:7px; margin:10px 0 4px; }
+  .bar i { position:absolute; top:0; bottom:0; left:0; background:var(--ac); border-radius:7px; opacity:.7; }
+  .bar span { position:absolute; top:-3px; bottom:-3px; width:2px; background:currentColor; }
+  .scale { display:flex; justify-content:space-between; font-size:11px; opacity:.7; }
+  table { width:100%; border-collapse:collapse; font-size:12px; margin-top:8px; }
+  th, td { text-align:right; padding:3px 6px; border-bottom:1px solid var(--b); }
+  th:first-child, td:first-child { text-align:left; }
+</style>
+</head>
+<body>
+<h1>Nulleinspeisung Plus</h1>
+<div id="banner" class="banner"></div>
+
+<section id="wwsec">
+  <h2>Warmwasser-Aufbereitung <small>(Beobachtung &amp; Schätzung, ohne Eingriff)</small></h2>
+  <div class="state" id="ww_state">–</div>
+  <div class="kv" id="ww_kv"></div>
+  <div class="bar" id="ww_bar"></div><div class="scale" id="ww_scale"></div>
+  <p><small id="ww_note"></small></p>
+  <div class="kv" id="ww_learned"></div>
+  <table id="ww_tbl"></table>
+</section>
+
+<section>
+  <h2>Live-Status</h2>
+  <div class="kv" id="live"></div>
+  <p><small id="reason"></small></p>
+  <div id="observed"></div>
+</section>
+
+<form id="f" onsubmit="return save(event)">
+<section>
+  <h2>Betrieb</h2>
+  <div class="grid">
+    <label>Modus
+      <select id="dry_run"><option value="true">Dry-Run (nur berechnen &amp; loggen)</option><option value="false">Live (WR-Limit wirklich setzen)</option></select></label>
+    <label>Regelintervall (s)<input type="number" id="interval_s"></label>
+    <label>Limit setzen über
+      <select id="limit_mode"><option value="mqtt">MQTT (OpenDTU-OnBattery)</option><option value="entity">HA-Entität (number)</option></select></label>
+    <label>MQTT-Topic<input id="mqtt_topic"></label>
+    <label>Limit-Entität<input id="limit_entity" list="ents"></label>
+  </div>
+</section>
+
+<section>
+  <h2>Netz-Limit &amp; Regelung</h2>
+  <div class="grid">
+    <label>Ziel-Einspeisung (W) – 0 = Nulleinspeisung<input type="number" id="target_feed_in_w"></label>
+    <label>Harte Grenze Netzbetreiber, AMIS Out (W)<input type="number" id="grid_limit_w"></label>
+    <label>Sicherheitsbereich unter der Grenze (W)<input type="number" id="safety_margin_w"></label>
+    <label>WR-Limit Minimum (W)<input type="number" id="inverter_min_w"></label>
+    <label>WR-Limit Maximum (W)<input type="number" id="inverter_max_w"></label>
+    <label>Anstieg je Schritt (W)<input type="number" id="ramp_up_w_per_step"></label>
+    <label>Anstiegs-Verzögerung (s)<input type="number" id="ramp_up_delay_s"></label>
+  </div>
+  <p><small>Geregelt wird auf die Ziel-Einspeisung (nie höher als Grenze − Sicherheitsbereich). Bei Überschreitung der harten Grenze greift sofort die Notbremse. Absenken erfolgt sofort, Anheben gedämpft.</small></p>
+</section>
+
+<section>
+  <h2>Messwerte</h2>
+  <div class="grid">
+    <label>AMIS Einspeisung (Out)<input id="sensor_grid_out" list="ents"></label>
+    <label>AMIS Bezug (In)<input id="sensor_grid_in" list="ents"></label>
+  </div>
+  <p><b>Geregelte WR</b> (deren Limit das Add-on setzt, z. B. HMS-1600)</p>
+  <div id="sensor_inverter_ac"></div>
+  <p><b>Ungeregelte WR</b> (speisen mit ein, werden nur bilanziert, z. B. HMS-400)</p>
+  <div id="sensor_inverter_uncontrolled"></div>
+  <p><b>Beobachtete Lasten</b> (Wärmepumpe, Klima – Leistung)</p>
+  <div id="sensors_observed_loads"></div>
+  <p><b>Beobachtete Zustände</b> (Kompressor, Abtauen, Heizen, Warmwasser)</p>
+  <div id="sensors_observed_states"></div>
+</section>
+
+<section>
+  <h2>Warmwasser-Beobachtung</h2>
+  <div class="grid">
+    <label>Beobachtung
+      <select id="ww_enabled"><option value="true">aktiv (nur lesend)</option><option value="false">aus</option></select></label>
+    <label>Abtastintervall (s)<input type="number" id="ww_interval_s"></label>
+    <label>Speichertemperatur<input id="ww_entity_temp" list="ents"></label>
+    <label>Soll-Temperatur aktuell<input id="ww_entity_soll" list="ents"></label>
+    <label>WW-Pumpe (binary)<input id="ww_entity_pump" list="ents"></label>
+    <label>Verdichter (binary)<input id="ww_entity_comp" list="ents"></label>
+  </div>
+  <div class="grid">
+    <label>Schätzer-Sensor in HA veröffentlichen
+      <select id="ww_publish"><option value="true">ja (läuft / läuft nicht + Restzeit)</option><option value="false">nein</option></select></label>
+    <label>Sensor „läuft“ (binary_sensor)<input id="ww_out_running"></label>
+    <label>Sensor „Restzeit“ (sensor, min)<input id="ww_out_remaining"></label>
+  </div>
+  <p><small>Zum Überlagern in der HA-Historie: WP-Leistung, WW-Pumpe/Verdichter der WP und dieser Schätzer-Sensor.</small></p>
+  <p><b>WP-Leistung</b> (E10, werden summiert, z. B. L1+L2+L3)</p>
+  <div id="ww_entities_power"></div>
+</section>
+
+<button class="main" type="submit">Speichern</button><span id="msg"></span>
+</form>
+
+<datalist id="ents"></datalist>
+
+<script>
+// Relative Pfade, damit es hinter dem Ingress-Präfix funktioniert.
+const LISTS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states", "ww_entities_power"];
+const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","ww_interval_s"];
+const TEXTS = ["mqtt_topic","limit_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","ww_out_running","ww_out_remaining"];
+let lists = {}, names = {};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+
+function renderList(key) {
+  const el = $(key);
+  el.innerHTML = lists[key].map((e, i) =>
+    `<span class="chip" title="${esc(names[e]||"")}">${esc(e)}<button type="button" onclick="rm('${key}',${i})">×</button></span>`).join("")
+    + `<div class="row"><input list="ents" id="add_${key}" placeholder="Entität hinzufügen …">
+       <button type="button" onclick="add('${key}')">+</button></div>`;
+}
+function rm(key, i) { lists[key].splice(i, 1); renderList(key); }
+function add(key) {
+  const v = $("add_" + key).value.trim();
+  if (v && !lists[key].includes(v)) lists[key].push(v);
+  renderList(key);
+}
+
+async function load() {
+  const [c, ents] = await Promise.all([fetch("api/config").then(r => r.json()), fetch("api/entities").then(r => r.json())]);
+  $("ents").innerHTML = ents.map(e => { names[e.id] = e.name; return `<option value="${esc(e.id)}">${esc(e.name)} (${esc(e.state)})</option>`; }).join("");
+  $("dry_run").value = String(c.dry_run);
+  $("ww_enabled").value = String(c.ww_enabled);
+  $("ww_publish").value = String(c.ww_publish);
+  NUMS.concat(TEXTS).forEach(k => $(k).value = c[k]);
+  LISTS.forEach(k => { lists[k] = c[k].slice(); renderList(k); });
+}
+
+async function save(ev) {
+  ev.preventDefault();
+  LISTS.forEach(add.bind(null)); // offene Eingaben übernehmen
+  const body = { dry_run: $("dry_run").value === "true", ww_enabled: $("ww_enabled").value === "true", ww_publish: $("ww_publish").value === "true" };
+  NUMS.forEach(k => body[k] = Number($(k).value));
+  TEXTS.forEach(k => body[k] = $(k).value.trim());
+  LISTS.forEach(k => body[k] = lists[k]);
+  const r = await fetch("api/config", { method: "POST", body: JSON.stringify(body) });
+  const j = await r.json();
+  $("msg").className = j.ok ? "ok" : "err";
+  $("msg").textContent = j.ok ? "Gespeichert – wird im nächsten Zyklus übernommen." : j.error;
+  if (j.ok) refresh();
+  return false;
+}
+
+async function refresh() {
+  try {
+    const s = await fetch("api/status").then(r => r.json());
+    const b = $("banner");
+    b.className = "banner " + (s.dry_run ? "dry" : "live");
+    b.textContent = s.dry_run ? "Dry-Run: es wird nichts am Wechselrichter geändert" : "LIVE: WR-Limit wird gesetzt";
+    const f = (v, u="W") => v == null ? "–" : Math.round(v) + " " + u;
+    $("live").innerHTML = [
+      ["WR-Limit (Soll)", f(s.limit_w)], ["WR-Leistung", f(s.inverter_w)],
+      ["Einspeisung (netto)", f(s.net_out_w)], ["Hauslast", f(s.house_load_w)],
+      ["Ziel-Einspeisung", f(s.ceiling_w)]].map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join("");
+    $("reason").textContent = (s.msg || "") + (s.ts ? " · " + new Date(s.ts * 1000).toLocaleTimeString() : "");
+    $("observed").innerHTML = Object.entries(s.observed || {}).map(([k, v]) =>
+      `<span class="chip" style="padding-right:10px" title="${esc(k)}">${esc(names[k] || k)}: <b>${esc(v ?? "n/a")}</b></span>`).join("");
+  } catch (e) { $("reason").textContent = "Status nicht erreichbar"; }
+}
+
+const mm = m => m == null ? "–" : (m >= 60 ? Math.floor(m / 60) + " h " + Math.round(m % 60) + " min" : Math.round(m) + " min");
+const hhmm = ts => ts ? new Date(ts * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "–";
+
+async function refreshWW() {
+  try {
+    const w = await fetch("api/ww").then(r => r.json());
+    if (!w.enabled) { $("ww_state").textContent = "Beobachtung " + (w.msg || "aus"); return; }
+    const ph = w.phase, L = w.learned || {};
+    $("ww_state").textContent = w.state + (ph ? " · " + ph.klass : "") + " · Schätzer: " + (w.est_running ? "läuft" : "läuft nicht") + (w.est_reason && !w.est_running ? " (" + w.est_reason + ")" : "");
+    const kv = [["Speicher", w.T == null ? "–" : w.T.toFixed(1) + " °C"], ["Soll", w.soll == null ? "–" : w.soll + " °C"],
+                ["WP-Leistung", w.power_w == null ? "–" : Math.round(w.power_w) + " W"],
+                ["Steigung", w.slope_k_h == null ? "–" : w.slope_k_h + " K/h"]];
+    if (ph) kv.push(["Läuft seit", mm(ph.elapsed_min)], ["Noch ca.", mm(ph.remaining_min)],
+                    ["Gesamtdauer ca.", mm(ph.expected_total_min)], ["Pumpe aus ca.", hhmm(ph.pump_off_ts)],
+                    ["Verdichter-Stopp ca.", hhmm(ph.comp_stop_ts)]);
+    else kv.push(["Nächste Dauer ca.", mm(w.expected_total_min)], ["Startet bei", w.start_threshold == null ? "–" : w.start_threshold + " °C"]);
+    $("ww_kv").innerHTML = kv.map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join("");
+    if (w.T != null && w.start_threshold != null) {
+      const lo = w.start_threshold - 1, hi = w.stop_threshold + 0.5, pc = v => Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100));
+      $("ww_bar").innerHTML = `<i style="width:${pc(w.T)}%"></i><span style="left:${pc(w.start_threshold)}%"></span><span style="left:${pc(w.stop_threshold)}%"></span>`;
+      $("ww_scale").innerHTML = `<span>Start ${w.start_threshold} °C</span><span>Stopp ${w.stop_threshold} °C</span>`;
+    }
+    $("ww_note").textContent = ph ? (ph.lag_start_s == null ? "Verdichter lief schon vor Beobachtungsbeginn." : "Pumpe startete " + Math.round(ph.lag_start_s) + " s nach dem Verdichter.") +
+      " Der Fühler reagiert erst nach ca. " + (L.dead_min ?? "–") + " min, die Schätzung wird danach genauer." : "";
+    const a = w.accuracy || {}, acc = k => a[k] ? "±" + a[k].median_abs_s + " s (n=" + a[k].n + ")" : "–";
+    $("ww_learned").innerHTML = [["Aufheizrate", L.rate_k_h == null ? "–" : L.rate_k_h + " K/h"], ["Fühler-Totzeit", L.dead_min == null ? "–" : L.dead_min + " min"],
+      ["Verdichterleistung", L.power_w == null ? "–" : L.power_w + " W"], ["Nachlauf gemischt", L.tail_mixed_s + " s"], ["Nachlauf nur WW", L.tail_wwonly_s + " s"],
+      ["Typische Dauer", w.durations ? w.durations.median_min + " min (" + w.durations.min_min + "–" + w.durations.max_min + ")" : "–"],
+      ["Treffer 1 min vorher", acc("60")], ["Treffer 5 min vorher", acc("300")], ["Treffer 10 min vorher", acc("600")]]
+      .map(([k, v]) => `<div>${k}<b style="font-size:15px">${v}</b></div>`).join("");
+    const rows = (w.last_phases || []).map(p => `<tr><td>${new Date(p.start * 1000).toLocaleString([], {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}</td>` +
+      `<td>${p.dur_min} min</td><td>${p.t_start ?? "–"}→${p.t_end ?? "–"} °C</td><td>${p.rate_k_h ?? "–"} K/h</td><td>${p.p_mean_w ?? "–"} W</td><td>${p.klass}</td>` +
+      `<td>${p.tail_s ?? "–"} s</td><td>${p.pred_err_s && p.pred_err_s["60"] != null ? p.pred_err_s["60"] + " s" : "–"}</td></tr>`).join("");
+    $("ww_tbl").innerHTML = "<tr><th>Start</th><th>Dauer</th><th>Temperatur</th><th>Rate</th><th>Leistung</th><th>Typ</th><th>Nachlauf</th><th>Fehler 1 min vorher</th></tr>" + rows;
+  } catch (e) { $("ww_state").textContent = "Warmwasser-Status nicht erreichbar"; }
+}
+
+load().then(() => { refresh(); refreshWW(); });
+setInterval(refresh, 3000);
+setInterval(refreshWW, 3000);
+</script>
+</body>
+</html>

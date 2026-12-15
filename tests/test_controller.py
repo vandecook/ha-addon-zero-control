@@ -1,0 +1,87 @@
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "app"))
+from controller import Config, Measurements, decide, house_load  # noqa: E402
+
+CFG = Config(target_feed_in_w=750, ramp_up_w_per_step=100, ramp_up_delay_s=30)  # altes Verhalten
+ZERO = Config(ramp_up_delay_s=0)
+
+
+def test_house_load_balance():
+    # WR 900 W, Netz-Out 300 W -> Last 600 W
+    assert house_load(Measurements(300, 0, 900)) == 600
+    # WR 0, Bezug 561 W -> Last 561 W
+    assert house_load(Measurements(0, 561, 0)) == 561
+
+
+def test_limit_follows_load():
+    # Last 600 W -> erlaubt 750 + 600 = 1350 W
+    d = decide(Measurements(300, 0, 900), CFG, 900, 999)
+    assert d.limit_w == 1000  # Rampe +100
+
+
+def test_down_is_immediate():
+    # Last sinkt auf 100 W -> Ziel 850 W, sofort runter
+    d = decide(Measurements(0, 0, 100), CFG, 1300, 0)
+    assert d.limit_w == 850
+
+
+def test_up_delay():
+    d = decide(Measurements(300, 0, 900), CFG, 900, 5)
+    assert d.limit_w == 900
+
+
+def test_emergency_brake():
+    d = decide(Measurements(900, 0, 1500), CFG, 1500, 0)
+    assert d.limit_w <= 1500 - (900 - 750)
+
+
+def test_clamped_to_min():
+    d = decide(Measurements(0, 0, 0), Config(grid_limit_w=0, safety_margin_w=0), 500, 99)
+    assert d.limit_w == 100
+
+
+def test_zero_feed_in_follows_load():
+    # Last 600 W, WR 600 W, Einspeisung 0 -> Ziel = Last = 600 (kein Anstieg nötig)
+    assert decide(Measurements(0, 0, 600), ZERO, 600, 99).limit_w == 600
+
+
+def test_zero_feed_in_cuts_when_feeding():
+    # WR 500 W, Einspeisung 200 W -> Last 300 W -> sofort auf 300 W
+    assert decide(Measurements(200, 0, 500), ZERO, 500, 0).limit_w == 300
+
+
+def test_zero_feed_in_raises_on_import():
+    # WR bei Limit 300 W, Bezug 200 W -> Last 500 W -> rauf (Rampe max 200)
+    assert decide(Measurements(0, 200, 300), ZERO, 300, 99).limit_w == 500
+
+
+def test_target_capped_below_hard_limit():
+    c = Config(target_feed_in_w=2000, grid_limit_w=800, safety_margin_w=50)
+    assert decide(Measurements(0, 0, 0), c, 100, 99).limit_w <= 100 + c.ramp_up_w_per_step
+    d = decide(Measurements(0, 0, 600), Config(target_feed_in_w=2000, ramp_up_delay_s=0, ramp_up_w_per_step=5000), 600, 99)
+    assert d.limit_w == 600 + 750
+
+
+def test_uncontrolled_inverter_is_subtracted():
+    # HMS-400 liefert 400 W, Last 600 W, keine Einspeisung -> HMS-1600 darf nur 200 W
+    m = Measurements(0, 0, 200, uncontrolled_ac_w=400)
+    assert house_load(m) == 600
+    assert decide(m, ZERO, 500, 0).limit_w == 200
+
+
+def test_step_never_allows_feed_in_above_hard_limit():
+    import random
+    rnd = random.Random(1)
+    for _ in range(5000):
+        c = Config(target_feed_in_w=rnd.choice([0, 300, 700]), ramp_up_delay_s=0,
+                   ramp_up_w_per_step=rnd.choice([50, 200, 1000]))
+        inv, unc = rnd.uniform(0, 1600), rnd.uniform(0, 400)
+        net = rnd.uniform(-1500, 700)  # >0 Einspeisung
+        m = Measurements(max(net, 0), max(-net, 0), inv, unc)
+        prev = rnd.uniform(100, 1600)
+        new = decide(m, c, prev, 99).limit_w
+        if new > prev:  # Anhebung: Worst Case = WR springt sofort auf neues Limit
+            worst = max(net, 0) + (new - inv)
+            assert worst <= c.grid_limit_w - c.safety_margin_w + 1e-6
