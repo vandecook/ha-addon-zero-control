@@ -12,8 +12,35 @@ from controller import Config, Measurements, decide
 from ww_observer import ObsConfig, WWObserver
 
 API = "http://supervisor/core/api"
-HEADERS = {"Authorization": f"Bearer {os.environ.get('SUPERVISOR_TOKEN', '')}",
-           "Content-Type": "application/json"}
+
+
+def _read_token() -> str:
+    """Supervisor-Token: Umgebungsvariable, sonst s6-Container-Umgebung (bei s6 ohne with-contenv fehlt die Variable)."""
+    tok = os.environ.get("SUPERVISOR_TOKEN", "")
+    if not tok:
+        for path in ("/run/s6/container_environment/SUPERVISOR_TOKEN", "/var/run/s6/container_environment/SUPERVISOR_TOKEN"):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    tok = f.read().strip()
+                if tok:
+                    break
+            except OSError:
+                pass
+    return tok
+
+
+TOKEN = _read_token()
+HEADERS = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
+_api = {"auth_fail": None}   # letzte Auth-Störung (Text) oder None, wenn der letzte Aufruf ok war
+
+
+def _note(r=None, err=None) -> None:
+    """Merkt sich 401/403 für die Anzeige; jeder erfolgreiche Aufruf löscht die Meldung."""
+    if r is not None and r.status_code in (401, 403):
+        _api["auth_fail"] = (f"HA-API verweigert Zugriff ({r.status_code}): "
+                             + ("Supervisor-Token fehlt im Add-on" if not TOKEN else "Supervisor-Token ungültig/keine Berechtigung"))
+    elif r is not None and r.ok:
+        _api["auth_fail"] = None
 CONFIG_FILE = os.environ.get("DYN_CONFIG_FILE", "/data/ui_config.json")
 WW_FILE = os.environ.get("DYN_WW_FILE", "/data/ww_history.json")
 UI_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
@@ -131,6 +158,7 @@ def get_w(entity_id: str):
     """Sensorwert als float, None wenn unavailable/unknown."""
     try:
         r = requests.get(f"{API}/states/{entity_id}", headers=HEADERS, timeout=5)
+        _note(r)
         r.raise_for_status()
         return float(r.json()["state"])
     except (requests.RequestException, ValueError, KeyError):
@@ -140,6 +168,7 @@ def get_w(entity_id: str):
 def get_state(entity_id: str) -> str:
     try:
         r = requests.get(f"{API}/states/{entity_id}", headers=HEADERS, timeout=5)
+        _note(r)
         r.raise_for_status()
         return r.json()["state"]
     except (requests.RequestException, KeyError):
@@ -241,11 +270,16 @@ def publish_ww(o: dict, snap: dict, last: dict) -> None:
         if last.get(eid) == state:
             continue
         try:
-            requests.post(f"{API}/states/{eid}", headers=HEADERS, timeout=5,
-                          json={"state": state, "attributes": attrs}).raise_for_status()
+            r = requests.post(f"{API}/states/{eid}", headers=HEADERS, timeout=5,
+                              json={"state": state, "attributes": attrs})
+            _note(r)
+            r.raise_for_status()
             last[eid] = state
         except requests.RequestException as e:
-            print(f"WW-Sensor {eid} nicht veröffentlicht: {e}", flush=True)
+            now = time.time()
+            if now - last.get("_err_" + eid, 0) > 300:       # Log nicht bei jedem Takt wiederholen
+                last["_err_" + eid] = now
+                print(f"WW-Sensor {eid} nicht veröffentlicht: {e}", flush=True)
 
 
 def _load_ww_history() -> dict:
@@ -321,10 +355,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, load_config())
         elif path.endswith("/api/status"):
             with lock:
-                self._send(200, dict(status))
+                self._send(200, dict(status, api_error=_api["auth_fail"]))
         elif path.endswith("/api/ww"):
             with lock:
-                self._send(200, dict(ww_status))
+                self._send(200, dict(ww_status, api_error=_api["auth_fail"]))
         elif path.endswith("/api/entities"):
             self._send(200, list_entities())
         else:
@@ -351,6 +385,9 @@ def main() -> None:
     cfg = load_config()
     print(f"Start: Limit {cfg['grid_limit_w']} W, Reserve {cfg['safety_margin_w']} W, Ziel {cfg['target_feed_in_w']} W, "
           f"dry_run={cfg['dry_run']}", flush=True)
+    if not TOKEN:
+        print("WARNUNG: SUPERVISOR_TOKEN nicht gefunden -> alle HA-API-Aufrufe scheitern mit 401. "
+              "Add-on neu bauen/starten bzw. run.sh mit '#!/usr/bin/with-contenv sh' starten.", flush=True)
     threading.Thread(target=control_loop, daemon=True).start()
     threading.Thread(target=ww_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8099), Handler).serve_forever()

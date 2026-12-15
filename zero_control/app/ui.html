@@ -38,6 +38,7 @@
 <body>
 <h1>Nulleinspeisung Plus</h1>
 <div id="banner" class="banner"></div>
+<div id="apierr" class="banner" style="display:none;background:#e5393533"></div>
 
 <section id="wwsec">
   <h2>Warmwasser-Aufbereitung <small>(Beobachtung &amp; Schätzung, ohne Eingriff)</small></h2>
@@ -179,6 +180,8 @@ async function save(ev) {
 async function refresh() {
   try {
     const s = await fetch("api/status").then(r => r.json());
+    $("apierr").style.display = s.api_error ? "block" : "none";
+    $("apierr").textContent = s.api_error || "";
     const b = $("banner");
     b.className = "banner " + (s.dry_run ? "dry" : "live");
     b.textContent = s.dry_run ? "Dry-Run: es wird nichts am Wechselrichter geändert" : "LIVE: WR-Limit wird gesetzt";
