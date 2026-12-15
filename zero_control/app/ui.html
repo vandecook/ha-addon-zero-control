@@ -114,11 +114,10 @@
   </div>
   <div class="grid">
     <label>Schätzer-Sensor in HA veröffentlichen
-      <select id="ww_publish"><option value="true">ja (läuft / läuft nicht + Restzeit)</option><option value="false">nein</option></select></label>
-    <label>Sensor „läuft“ (binary_sensor)<input id="ww_out_running"></label>
-    <label>Sensor „Restzeit“ (sensor, min)<input id="ww_out_remaining"></label>
+      <select id="ww_publish"><option value="true">ja (Gerät „ZeroExporterPlus“ per MQTT)</option><option value="false">nein</option></select></label>
   </div>
-  <p><small>Zum Überlagern in der HA-Historie: WP-Leistung, WW-Pumpe/Verdichter der WP und dieser Schätzer-Sensor.</small></p>
+  <p><small>Legt in HA das Gerät <b>ZeroExporterPlus</b> mit „WW Aufbereitung läuft“ (an/aus) und „WW Restzeit“ (min) an – per MQTT-Discovery, braucht die MQTT-Integration.
+  Zum Überlagern in der Historie: WP-Leistung, WW-Pumpe/Verdichter der WP und diese Entitäten.</small></p>
   <p><b>WP-Leistung</b> (E10, werden summiert, z. B. L1+L2+L3)</p>
   <div id="ww_entities_power"></div>
 </section>
@@ -132,7 +131,7 @@
 // Relative Pfade, damit es hinter dem Ingress-Präfix funktioniert.
 const LISTS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states", "ww_entities_power"];
 const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","ww_interval_s"];
-const TEXTS = ["mqtt_topic","limit_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","ww_out_running","ww_out_remaining"];
+const TEXTS = ["mqtt_topic","limit_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp"];
 let lists = {}, names = {};
 
 const $ = id => document.getElementById(id);

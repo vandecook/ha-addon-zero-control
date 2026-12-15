@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import signal
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -77,8 +78,6 @@ DEFAULTS = {
     "ww_entity_pump": "binary_sensor.erdgeschoss_technikraum_lwz303_warmwasserpumpe",
     "ww_entity_comp": "binary_sensor.erdgeschoss_technikraum_lwz303_verdichter",
     "ww_publish": True,
-    "ww_out_running": "binary_sensor.ww_schaetzer_laeuft",
-    "ww_out_remaining": "sensor.ww_schaetzer_restzeit",
     "ww_entities_power": ["sensor.e10_lwz303_active_power_in_l1", "sensor.e10_lwz303_active_power_in_l2",
                           "sensor.e10_lwz303_active_power_in_l3"],
 }
@@ -87,7 +86,7 @@ NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w
               "ramp_up_w_per_step": (10, 1000), "ramp_up_delay_s": (0, 600),
               "ww_interval_s": (1, 60)}
 ENTITY_KEYS = ["sensor_grid_out", "sensor_grid_in", "limit_entity", "ww_entity_temp", "ww_entity_soll",
-               "ww_entity_pump", "ww_entity_comp", "ww_out_running", "ww_out_remaining"]
+               "ww_entity_pump", "ww_entity_comp"]
 LIST_KEYS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states",
              "ww_entities_power"]
 
@@ -255,31 +254,70 @@ def _bin(entity_id: str):
     return True if st == "on" else False if st == "off" else None
 
 
+# MQTT-Discovery: Entitäten gehören zum Gerät "ZeroExporterPlus" und überleben HA-Neustarts (retained).
+MQTT_BASE = "zero_control/ww"
+DISCOVERY_PREFIX = "homeassistant"
+WW_DEVICE = {"identifiers": ["zero_control"], "name": "ZeroExporterPlus",
+             "manufacturer": "ZeroExporterPlus", "model": "Add-on (Nulleinspeisung + Warmwasser-Schätzer)"}
+WW_AVAIL = f"{MQTT_BASE}/availability"
+
+
+def ww_discovery() -> list:
+    """(Topic, Payload) der beiden Discovery-Konfigurationen."""
+    common = {"availability_topic": WW_AVAIL, "device": WW_DEVICE}
+    return [
+        (f"{DISCOVERY_PREFIX}/binary_sensor/zero_control/ww_laeuft/config",
+         dict(common, name="WW Aufbereitung läuft", unique_id="zero_control_ww_laeuft",
+              state_topic=f"{MQTT_BASE}/laeuft", payload_on="ON", payload_off="OFF", device_class="running")),
+        (f"{DISCOVERY_PREFIX}/sensor/zero_control/ww_restzeit/config",
+         dict(common, name="WW Restzeit", unique_id="zero_control_ww_restzeit",
+              state_topic=f"{MQTT_BASE}/restzeit", unit_of_measurement="min",
+              device_class="duration", state_class="measurement")),
+    ]
+
+
+def mqtt_publish(topic: str, payload: str, retain: bool = True) -> None:
+    r = requests.post(f"{API}/services/mqtt/publish", headers=HEADERS, timeout=5,
+                      json={"topic": topic, "payload": payload, "retain": retain})
+    _note(r)
+    r.raise_for_status()
+
+
 def publish_ww(o: dict, snap: dict, last: dict) -> None:
-    """Schätzer-Urteil als HA-Entitäten (Läuft / läuft nicht + Restzeit) für Historie-Überlagerung.
-    Schreibt nur bei Änderung; Attribute bewusst stabil, damit der Recorder nicht zugemüllt wird."""
+    """Schätzer-Urteil (läuft / läuft nicht + Restzeit) als Geräte-Entitäten für die Historie-Überlagerung.
+    Discovery beim Start und stündlich, Zustände nur bei Änderung (schont den Recorder)."""
     run = bool(snap.get("est_running"))
     rem = snap.get("est_remaining_min")
-    items = [
-        (o["ww_out_running"], "on" if run else "off",
-         {"friendly_name": "WW-Schätzer: Aufbereitung läuft", "device_class": "running"}),
-        (o["ww_out_remaining"], str(round(rem, 1)) if rem is not None else "0",
-         {"friendly_name": "WW-Schätzer: Restzeit", "unit_of_measurement": "min", "state_class": "measurement"}),
-    ]
-    for eid, state, attrs in items:
-        if last.get(eid) == state:
-            continue
+    now = time.time()
+    msgs = []
+    if now - last.get("_disc_ts", 0) > 3600:
+        msgs += [(t, json.dumps(p, ensure_ascii=False)) for t, p in ww_discovery()]
+        msgs.append((WW_AVAIL, "online"))
+        last["_disc_ts"] = now
+        last.pop(f"{MQTT_BASE}/laeuft", None)        # Zustände nach Discovery neu senden
+        last.pop(f"{MQTT_BASE}/restzeit", None)
+    states = {f"{MQTT_BASE}/laeuft": "ON" if run else "OFF",
+              f"{MQTT_BASE}/restzeit": str(round(rem, 1)) if rem is not None else "0"}
+    msgs += [(t, v) for t, v in states.items() if last.get(t) != v]
+    for topic, payload in msgs:
         try:
-            r = requests.post(f"{API}/states/{eid}", headers=HEADERS, timeout=5,
-                              json={"state": state, "attributes": attrs})
-            _note(r)
-            r.raise_for_status()
-            last[eid] = state
+            mqtt_publish(topic, payload)
+            if topic in states:
+                last[topic] = payload
         except requests.RequestException as e:
-            now = time.time()
-            if now - last.get("_err_" + eid, 0) > 300:       # Log nicht bei jedem Takt wiederholen
-                last["_err_" + eid] = now
-                print(f"WW-Sensor {eid} nicht veröffentlicht: {e}", flush=True)
+            if topic.startswith(DISCOVERY_PREFIX):
+                last["_disc_ts"] = 0                  # Discovery beim nächsten Takt erneut versuchen
+            if now - last.get("_err_" + topic, 0) > 300:   # Log nicht bei jedem Takt wiederholen
+                last["_err_" + topic] = now
+                print(f"WW-Sensor {topic} nicht veröffentlicht: {e}", flush=True)
+
+
+def ww_offline() -> None:
+    """Beim Beenden Geräte-Entitäten als nicht verfügbar markieren."""
+    try:
+        mqtt_publish(WW_AVAIL, "offline")
+    except requests.RequestException:
+        pass
 
 
 def _load_ww_history() -> dict:
@@ -388,6 +426,10 @@ def main() -> None:
     if not TOKEN:
         print("WARNUNG: SUPERVISOR_TOKEN nicht gefunden -> alle HA-API-Aufrufe scheitern mit 401. "
               "Add-on neu bauen/starten bzw. run.sh mit '#!/usr/bin/with-contenv sh' starten.", flush=True)
+    def _stop(signum, frame):
+        ww_offline()
+        raise SystemExit(0)
+    signal.signal(signal.SIGTERM, _stop)
     threading.Thread(target=control_loop, daemon=True).start()
     threading.Thread(target=ww_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8099), Handler).serve_forever()
