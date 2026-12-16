@@ -40,26 +40,16 @@
 <div id="banner" class="banner"></div>
 <div id="apierr" class="banner" style="display:none;background:#e5393533"></div>
 
-<section id="wwsec">
-  <h2>Warmwasser-Aufbereitung <small>(Beobachtung &amp; Schätzung, ohne Eingriff)</small></h2>
-  <div class="state" id="ww_state">–</div>
-  <div class="kv" id="ww_kv"></div>
-  <div class="bar" id="ww_bar"></div><div class="scale" id="ww_scale"></div>
-  <p><small id="ww_note"></small></p>
-  <div class="kv" id="ww_learned"></div>
-  <table id="ww_tbl"></table>
-</section>
-
-<section>
-  <h2>Fußbodenheizung <small>(Statusgeber, ohne Eingriff)</small></h2>
-  <div class="state" id="hk_state">–</div>
-  <p><small id="hk_note"></small></p>
-  <table id="hk_runs"></table>
-</section>
-
 <section>
   <h2>Live-Status</h2>
-  <div class="kv" id="live"></div>
+  <div class="kv">
+    <div>Warmwasser<b id="st_ww">–</b></div>
+    <div>Fußbodenheizung<b id="st_hk">–</b></div>
+    <div>WR geregelt<b id="st_wr">–</b></div>
+    <div>WR ungeregelt<b id="st_wru">–</b></div>
+    <div>WR-Limit (Soll)<b id="st_wrl">–</b></div>
+  </div>
+  <div class="kv" id="live" style="margin-top:8px"></div>
   <p><small id="reason"></small></p>
   <div id="observed"></div>
 </section>
@@ -106,6 +96,23 @@
   <div id="sensors_observed_loads"></div>
   <p><b>Beobachtete Zustände</b> (Kompressor, Abtauen, Heizen, Warmwasser)</p>
   <div id="sensors_observed_states"></div>
+</section>
+
+<section id="wwsec">
+  <h2>Warmwasser-Aufbereitung <small>(Beobachtung &amp; Schätzung, ohne Eingriff)</small></h2>
+  <div class="state" id="ww_state">–</div>
+  <div class="kv" id="ww_kv"></div>
+  <div class="bar" id="ww_bar"></div><div class="scale" id="ww_scale"></div>
+  <p><small id="ww_note"></small></p>
+  <div class="kv" id="ww_learned"></div>
+  <table id="ww_tbl"></table>
+</section>
+
+<section>
+  <h2>Fußbodenheizung <small>(Statusgeber, ohne Eingriff)</small></h2>
+  <div class="state" id="hk_state">–</div>
+  <p><small id="hk_note"></small></p>
+  <table id="hk_runs"></table>
 </section>
 
 <section>
@@ -208,8 +215,10 @@ async function refresh() {
     b.className = "banner " + (s.dry_run ? "dry" : "live");
     b.textContent = s.dry_run ? "Dry-Run: es wird nichts am Wechselrichter geändert" : "LIVE: WR-Limit wird gesetzt";
     const f = (v, u="W") => v == null ? "–" : Math.round(v) + " " + u;
+    $("st_wr").textContent = f(s.inverter_ac_w);
+    $("st_wru").textContent = f(s.inverter_unc_w);
+    $("st_wrl").textContent = f(s.limit_w);
     $("live").innerHTML = [
-      ["WR-Limit (Soll)", f(s.limit_w)], ["WR-Leistung", f(s.inverter_w)],
       ["Einspeisung (netto)", f(s.net_out_w)], ["Hauslast", f(s.house_load_w)],
       ["Ziel-Einspeisung", f(s.ceiling_w)]].map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join("");
     $("reason").textContent = (s.msg || "") + (s.ts ? " · " + new Date(s.ts * 1000).toLocaleTimeString() : "");
@@ -226,7 +235,8 @@ const hhmm = ts => ts ? new Date(ts * 1000).toLocaleTimeString([], {hour: "2-dig
 async function refreshWW() {
   try {
     const w = await fetch("api/ww").then(r => r.json());
-    if (!w.enabled) { $("ww_state").textContent = "Beobachtung " + (w.msg || "aus"); return; }
+    if (!w.enabled) { $("ww_state").textContent = "Beobachtung " + (w.msg || "aus"); $("st_ww").textContent = "aus"; return; }
+    $("st_ww").textContent = w.est_running ? "läuft" : "läuft nicht";
     const ph = w.phase, L = w.learned || {};
     $("ww_state").textContent = w.state + (ph ? " · " + ph.klass : "") + " · Schätzer: " + (w.est_running ? "läuft" : "läuft nicht") + (w.est_reason && !w.est_running ? " (" + w.est_reason + ")" : "");
     const kv = [["Speicher", w.T == null ? "–" : w.T.toFixed(1) + " °C"], ["Soll", n1(w.soll) + " °C"],
@@ -246,7 +256,7 @@ async function refreshWW() {
       " Der Fühler reagiert erst nach ca. " + (n0(L.dead_min)) + " min, die Schätzung wird danach genauer." : "";
     const a = w.accuracy || {}, acc = k => a[k] ? "±" + a[k].median_abs_s + " s (n=" + a[k].n + ")" : "–";
     $("ww_learned").innerHTML = [["Aufheizrate", L.rate_k_h == null ? "–" : n0(L.rate_k_h) + " K/h"], ["Fühler-Totzeit", L.dead_min == null ? "–" : n0(L.dead_min) + " min"],
-      ["Verdichterleistung", L.power_w == null ? "–" : L.power_w + " W"], ["Nachlauf gemischt", L.tail_mixed_s + " s"], ["Nachlauf nur WW", L.tail_wwonly_s + " s"],
+      ["Verdichterleistung", L.power_w == null ? "–" : L.power_w + " W"], ["Nachlauf gemischt", L.tail_mixed_s + " s" + (L.tail_mixed_n < 3 ? " (Festwert, wenig Daten)" : " (n=" + L.tail_mixed_n + ")")], ["Nachlauf nur WW", L.tail_wwonly_s + " s" + (L.tail_wwonly_n < 3 ? " (Festwert, wenig Daten)" : " (n=" + L.tail_wwonly_n + ")")],
       ["Typische Dauer", w.durations ? n0(w.durations.median_min) + " min (" + n0(w.durations.min_min) + "–" + n0(w.durations.max_min) + ")" : "–"],
       ["Treffer 1 min vorher", acc("60")], ["Treffer 5 min vorher", acc("300")], ["Treffer 10 min vorher", acc("600")]]
       .map(([k, v]) => `<div>${k}<b style="font-size:15px">${v}</b></div>`).join("");
@@ -260,8 +270,9 @@ async function refreshWW() {
 async function refreshHK() {
   try {
     const h = await fetch("api/hk").then(r => r.json());
-    if (!h.enabled) { $("hk_state").textContent = "Beobachtung " + (h.msg || "aus"); $("hk_note").textContent = ""; return; }
+    if (!h.enabled) { $("hk_state").textContent = "Beobachtung " + (h.msg || "aus"); $("hk_note").textContent = ""; $("st_hk").textContent = "aus"; return; }
     $("hk_state").textContent = h.running ? "läuft" : "läuft nicht";
+    $("st_hk").textContent = h.running ? "läuft" : "läuft nicht";
     $("hk_note").textContent = h.reason || "";
     const runs = h.runs || [];
     $("hk_runs").innerHTML = runs.length ? "<tr><th>Start</th><th>Dauer</th><th>Wärme</th><th>Abtauungen</th></tr>" + runs.slice(0, 10).map(r =>

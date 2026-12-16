@@ -257,6 +257,7 @@ def control_loop() -> None:
         with lock:
             status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=prev,
                           grid_out_w=grid_out, grid_in_w=grid_in, inverter_w=inv + unc,
+                          inverter_ac_w=inv, inverter_unc_w=unc,
                           house_load_w=d.house_load_w, net_out_w=d.net_out_w,
                           ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed)
         time.sleep(o["interval_s"])
