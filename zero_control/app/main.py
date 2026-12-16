@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import requests
 
 from controller import Config, Measurements, decide
+from heizkreis import HeizkreisStatus
 from ww_observer import ObsConfig, WWObserver
 
 API = "http://supervisor/core/api"
@@ -80,19 +81,32 @@ DEFAULTS = {
     "ww_publish": True,
     "ww_entities_power": ["sensor.e10_lwz303_active_power_in_l1", "sensor.e10_lwz303_active_power_in_l2",
                           "sensor.e10_lwz303_active_power_in_l3"],
+    # Fußbodenheizung: nur Statusgeber läuft / läuft nicht (keine Energieberechnung)
+    "hk_enabled": True,
+    "hk_interval_s": 5,
+    "hk_publish": True,
+    "hk_entity_pump": "",        # Heizkreispumpe (binary), leer = nicht vorhanden
+    "hk_entity_valve": "",       # Ventil auf Heizen (binary), optional
+    "hk_entity_defrost": "binary_sensor.erdgeschoss_technikraum_lwz303_abtauen",
+    "hk_entity_vl": "",          # Vorlauf (°C), optional
+    "hk_entity_rl": "",          # Rücklauf (°C), optional
+    "hk_entity_flow": "",        # Durchfluss (l/min), optional
 }
 NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w": (0, 1000), "target_feed_in_w": (0, 5000),
               "inverter_min_w": (0, 5000), "inverter_max_w": (0, 5000),
               "ramp_up_w_per_step": (10, 1000), "ramp_up_delay_s": (0, 600),
-              "ww_interval_s": (1, 60)}
+              "ww_interval_s": (1, 60), "hk_interval_s": (1, 60)}
 ENTITY_KEYS = ["sensor_grid_out", "sensor_grid_in", "limit_entity", "ww_entity_temp", "ww_entity_soll",
                "ww_entity_pump", "ww_entity_comp"]
+HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_valve", "hk_entity_defrost", "hk_entity_vl", "hk_entity_rl",
+                  "hk_entity_flow"]            # optional, leer erlaubt
 LIST_KEYS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states",
              "ww_entities_power"]
 
 lock = threading.Lock()
 status = {"ts": None, "msg": "startet ...", "dry_run": True}
 ww_status = {"enabled": False, "msg": "startet ..."}
+hk_status = {"enabled": False, "msg": "startet ..."}
 _entity_cache = {"ts": 0, "data": []}
 
 
@@ -114,7 +128,7 @@ def validate(new: dict) -> dict:
         if k not in new:
             raise ValueError(f"Feld fehlt: {k}")
         v = new[k]
-        if k in ("dry_run", "ww_enabled", "ww_publish"):
+        if k in ("dry_run", "ww_enabled", "ww_publish", "hk_enabled", "hk_publish"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} muss ein Schalter sein")
         elif k in NUM_RANGES:
@@ -127,6 +141,9 @@ def validate(new: dict) -> dict:
         elif k == "mqtt_topic":
             if not isinstance(v, str) or not v.strip() or len(v) > 200:
                 raise ValueError("mqtt_topic ungültig")
+        elif k in HK_ENTITY_KEYS:
+            if not isinstance(v, str) or (v and not ENTITY_RE.match(v)):
+                raise ValueError(f"{k}: ungültige Entity-ID (leer = nicht vorhanden)")
         elif k in ENTITY_KEYS:
             if not isinstance(v, str) or not ENTITY_RE.match(v):
                 raise ValueError(f"{k}: ungültige Entity-ID")
@@ -374,6 +391,97 @@ def ww_loop() -> None:
         time.sleep(max(1, o["ww_interval_s"]))
 
 
+# ---------- Fußbodenheizung: Statusgeber läuft / läuft nicht (nur lesend) ----------
+HK_BASE = "zero_control/hk"
+HK_AVAIL = f"{HK_BASE}/availability"
+
+
+def _bin_opt(entity_id: str):
+    return _bin(entity_id) if entity_id else None
+
+
+def _num_opt(entity_id: str):
+    return get_w(entity_id) if entity_id else None
+
+
+def heizkreis_running():
+    """Für die spätere Hauptregelung: True/False, None wenn nicht konfiguriert oder unbekannt."""
+    with lock:
+        if not hk_status.get("enabled"):
+            return None
+        return hk_status.get("running")
+
+
+def hk_discovery() -> list:
+    common = {"availability_topic": HK_AVAIL, "device": WW_DEVICE}
+    return [
+        (f"{DISCOVERY_PREFIX}/binary_sensor/zero_control/hk_laeuft/config",
+         dict(common, name="Fußbodenheizung läuft", unique_id="zero_control_hk_laeuft",
+              state_topic=f"{HK_BASE}/laeuft", payload_on="ON", payload_off="OFF", device_class="running")),
+    ]
+
+
+def publish_hk(snap: dict, last: dict) -> None:
+    now = time.time()
+    msgs = []
+    if now - last.get("_disc_ts", 0) > 3600:
+        msgs += [(t, json.dumps(p, ensure_ascii=False)) for t, p in hk_discovery()]
+        msgs.append((HK_AVAIL, "online"))
+        last["_disc_ts"] = now
+        last.pop(f"{HK_BASE}/laeuft", None)
+    states = {f"{HK_BASE}/laeuft": "ON" if snap.get("running") else "OFF"}
+    msgs += [(t, v) for t, v in states.items() if last.get(t) != v]
+    for topic, payload in msgs:
+        try:
+            mqtt_publish(topic, payload)
+            if topic in states:
+                last[topic] = payload
+        except requests.RequestException as e:
+            if topic.startswith(DISCOVERY_PREFIX):
+                last["_disc_ts"] = 0
+            if now - last.get("_err_" + topic, 0) > 300:
+                last["_err_" + topic] = now
+                print(f"HK-Sensor {topic} nicht veröffentlicht: {e}", flush=True)
+
+
+def hk_offline() -> None:
+    try:
+        mqtt_publish(HK_AVAIL, "offline")
+    except requests.RequestException:
+        pass
+
+
+def hk_loop() -> None:
+    hk, published = HeizkreisStatus(), {}
+    while True:
+        o = load_config()
+        try:
+            if not o["hk_enabled"] or not o["hk_entity_pump"]:
+                with lock:
+                    hk_status.clear()
+                    hk_status.update(enabled=False,
+                                     msg="deaktiviert" if not o["hk_enabled"] else "Pumpen-Entität fehlt")
+                time.sleep(5)
+                continue
+            now = time.time()
+            vl, rl = _num_opt(o["hk_entity_vl"]), _num_opt(o["hk_entity_rl"])
+            dt = (vl - rl) if vl is not None and rl is not None else None
+            flow = _num_opt(o["hk_entity_flow"])
+            running = hk.update(now, _bin(o["hk_entity_pump"]), _bin_opt(o["hk_entity_valve"]),
+                                _bin_opt(o["hk_entity_defrost"]), dt, flow)
+            snap = hk.snapshot(now)
+            with lock:
+                hk_status.clear()
+                hk_status.update(snap, enabled=True, msg="ok", running=running, dt_k=dt, flow_lpm=flow)
+            if o["hk_publish"]:
+                publish_hk(snap, published)
+        except Exception as e:  # Beobachtung darf die Regelung nie beeinflussen
+            print(f"HK-Beobachtung Fehler: {e!r}", flush=True)
+            with lock:
+                hk_status.update(msg=f"Fehler: {e}")
+        time.sleep(max(1, o["hk_interval_s"]))
+
+
 # ---------- Weboberfläche (Ingress) ----------
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="application/json"):
@@ -398,6 +506,9 @@ class Handler(BaseHTTPRequestHandler):
         elif path.endswith("/api/ww"):
             with lock:
                 self._send(200, dict(ww_status, api_error=_api["auth_fail"]))
+        elif path.endswith("/api/hk"):
+            with lock:
+                self._send(200, dict(hk_status, api_error=_api["auth_fail"]))
         elif path.endswith("/api/entities"):
             self._send(200, list_entities())
         else:
@@ -429,10 +540,12 @@ def main() -> None:
               "Add-on neu bauen/starten bzw. run.sh mit '#!/usr/bin/with-contenv sh' starten.", flush=True)
     def _stop(signum, frame):
         ww_offline()
+        hk_offline()
         raise SystemExit(0)
     signal.signal(signal.SIGTERM, _stop)
     threading.Thread(target=control_loop, daemon=True).start()
     threading.Thread(target=ww_loop, daemon=True).start()
+    threading.Thread(target=hk_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8099), Handler).serve_forever()
 
 
