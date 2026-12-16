@@ -138,8 +138,8 @@ class BoostConfig:
     tail_wwonly_s: float = 0       # reiner WW-Lauf: Verdichter stoppt mit dem Pumpensignal
     wwonly_max_lag_s: float = 30   # Pumpe startet <=30 s nach Verdichter -> reiner WW-Lauf
     off_lead_s: float = 60         # Boost so viel früher beenden (Signal-/WR-Verzögerung)
-    default_dead_min: float = 12   # Fühler reagiert erst nach ~11 min auf die Pumpe
-    default_rate_k_per_h: float = 10
+    default_dead_min: float = 10   # Fühler reagiert erst nach ~5-12 min auf die Pumpe
+    default_rate_k_per_h: float = 14
 
 
 @dataclass
@@ -147,35 +147,51 @@ class StopEstimator:
     """Sagt die Restzeit der WW-Bereitung voraus (Abschaltzeitpunkt).
 
     - Solange der Fühler noch nicht reagiert hat (Totzeit): Dauer aus den letzten Phasen.
-    - Danach: Restzeit aus (Soll + stop_k - T) / aktueller Steigung, begrenzt gegen die Historie.
+    - Danach: Restzeit aus (Soll + stop_k - T) / Steigung. Die Steigung wird nach unten durch
+      `live_floor` * gelernte Rate begrenzt, weil der Fühler anfangs erst langsam anläuft.
+    Rate und Totzeit werden getrennt nach Betriebsart gelernt (Soll >= `day_soll`: Tag, sonst Nacht).
     """
     cfg: BoostConfig = field(default_factory=BoostConfig)
-    dead: list = field(default_factory=list)
-    rates: list = field(default_factory=list)
+    dead: list = field(default_factory=list)       # (klasse, wert)
+    rates: list = field(default_factory=list)      # (klasse, wert)
     window: int = 6
+    live_floor: float = 0.8
+    day_soll: float = 46.0
 
-    def add_phase(self, dead_min: float, rate_k_per_h: float):
+    def _klass(self, soll):
+        return None if soll is None else ("tag" if soll >= self.day_soll else "nacht")
+
+    def add_phase(self, dead_min: float, rate_k_per_h: float, soll: float = None):
         if 3 <= dead_min <= 40 and 3 <= rate_k_per_h <= 30:
-            self.dead = (self.dead + [dead_min])[-self.window:]
-            self.rates = (self.rates + [rate_k_per_h])[-self.window:]
+            k = self._klass(soll)
+            self.dead = (self.dead + [(k, dead_min)])[-4 * self.window:]
+            self.rates = (self.rates + [(k, rate_k_per_h)])[-4 * self.window:]
 
-    def _dead(self):
-        return median(self.dead) if self.dead else self.cfg.default_dead_min
+    def _pick(self, items, soll, default):
+        k = self._klass(soll)
+        same = [v for kk, v in items if kk == k and k is not None][-self.window:]
+        if len(same) >= 2:
+            return median(same)
+        allv = [v for _, v in items][-self.window:]
+        return median(allv) if allv else default
 
-    def _rate(self):
-        return median(self.rates) if self.rates else self.cfg.default_rate_k_per_h
+    def _dead(self, soll=None):
+        return self._pick(self.dead, soll, self.cfg.default_dead_min)
+
+    def _rate(self, soll=None):
+        return self._pick(self.rates, soll, self.cfg.default_rate_k_per_h)
 
     def remaining_min(self, t_now: float, soll: float, elapsed_min: float,
                       slope_k_per_h: float, t_at_start: float) -> float:
         thr = soll + self.cfg.stop_k
         if t_now >= thr:
             return 0.0
-        rate_h, dead = self._rate(), self._dead()
+        rate_h, dead = self._rate(soll), self._dead(soll)
         if elapsed_min < dead and slope_k_per_h < 2.0:
             total = dead + (thr - t_at_start) / rate_h * 60
             return max(total - elapsed_min, 1.0)
         rate = slope_k_per_h if slope_k_per_h > 0 else rate_h
-        rate = min(max(rate, 0.5 * rate_h), 2.0 * rate_h)
+        rate = min(max(rate, self.live_floor * rate_h), 2.0 * rate_h)
         return (thr - t_now) / rate * 60
 
 

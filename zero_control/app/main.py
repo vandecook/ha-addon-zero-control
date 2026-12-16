@@ -272,7 +272,8 @@ def ww_discovery() -> list:
         (f"{DISCOVERY_PREFIX}/sensor/zero_control/ww_restzeit/config",
          dict(common, name="WW Restzeit", unique_id="zero_control_ww_restzeit",
               state_topic=f"{MQTT_BASE}/restzeit", unit_of_measurement="min",
-              device_class="duration", state_class="measurement")),
+              device_class="duration", state_class="measurement",
+              suggested_display_precision=0)),
     ]
 
 
@@ -297,7 +298,7 @@ def publish_ww(o: dict, snap: dict, last: dict) -> None:
         last.pop(f"{MQTT_BASE}/laeuft", None)        # Zustände nach Discovery neu senden
         last.pop(f"{MQTT_BASE}/restzeit", None)
     states = {f"{MQTT_BASE}/laeuft": "ON" if run else "OFF",
-              f"{MQTT_BASE}/restzeit": str(round(rem, 1)) if rem is not None else "0"}
+              f"{MQTT_BASE}/restzeit": str(round(rem)) if rem is not None else "0"}
     msgs += [(t, v) for t, v in states.items() if last.get(t) != v]
     for topic, payload in msgs:
         try:

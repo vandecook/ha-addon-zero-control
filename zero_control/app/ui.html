@@ -195,6 +195,8 @@ async function refresh() {
   } catch (e) { $("reason").textContent = "Status nicht erreichbar"; }
 }
 
+const n1 = v => v == null ? "–" : Number(v).toFixed(1);
+const n0 = v => v == null ? "–" : Math.round(v);
 const mm = m => m == null ? "–" : (m >= 60 ? Math.floor(m / 60) + " h " + Math.round(m % 60) + " min" : Math.round(m) + " min");
 const hhmm = ts => ts ? new Date(ts * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "–";
 
@@ -204,35 +206,35 @@ async function refreshWW() {
     if (!w.enabled) { $("ww_state").textContent = "Beobachtung " + (w.msg || "aus"); return; }
     const ph = w.phase, L = w.learned || {};
     $("ww_state").textContent = w.state + (ph ? " · " + ph.klass : "") + " · Schätzer: " + (w.est_running ? "läuft" : "läuft nicht") + (w.est_reason && !w.est_running ? " (" + w.est_reason + ")" : "");
-    const kv = [["Speicher", w.T == null ? "–" : w.T.toFixed(1) + " °C"], ["Soll", w.soll == null ? "–" : w.soll + " °C"],
+    const kv = [["Speicher", w.T == null ? "–" : w.T.toFixed(1) + " °C"], ["Soll", n1(w.soll) + " °C"],
                 ["WP-Leistung", w.power_w == null ? "–" : Math.round(w.power_w) + " W"],
-                ["Steigung", w.slope_k_h == null ? "–" : w.slope_k_h + " K/h"]];
+                ["Steigung", w.slope_k_h == null ? "–" : n0(w.slope_k_h) + " K/h"]];
     if (ph) kv.push(["Läuft seit", mm(ph.elapsed_min)], ["Noch ca.", mm(ph.remaining_min)],
                     ["Gesamtdauer ca.", mm(ph.expected_total_min)], ["Pumpe aus ca.", hhmm(ph.pump_off_ts)],
                     ["Verdichter-Stopp ca.", hhmm(ph.comp_stop_ts)]);
-    else kv.push(["Nächste Dauer ca.", mm(w.expected_total_min)], ["Startet bei", w.start_threshold == null ? "–" : w.start_threshold + " °C"]);
+    else kv.push(["Nächste Dauer ca.", mm(w.expected_total_min)], ["Startet bei", n1(w.start_threshold) + " °C"]);
     $("ww_kv").innerHTML = kv.map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join("");
     if (w.T != null && w.start_threshold != null) {
       const lo = w.start_threshold - 1, hi = w.stop_threshold + 0.5, pc = v => Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100));
       $("ww_bar").innerHTML = `<i style="width:${pc(w.T)}%"></i><span style="left:${pc(w.start_threshold)}%"></span><span style="left:${pc(w.stop_threshold)}%"></span>`;
-      $("ww_scale").innerHTML = `<span>Start ${w.start_threshold} °C</span><span>Stopp ${w.stop_threshold} °C</span>`;
+      $("ww_scale").innerHTML = `<span>Start ${n1(w.start_threshold)} °C</span><span>Stopp ${n1(w.stop_threshold)} °C</span>`;
     }
     $("ww_note").textContent = ph ? (ph.lag_start_s == null ? "Verdichter lief schon vor Beobachtungsbeginn." : "Pumpe startete " + Math.round(ph.lag_start_s) + " s nach dem Verdichter.") +
-      " Der Fühler reagiert erst nach ca. " + (L.dead_min ?? "–") + " min, die Schätzung wird danach genauer." : "";
+      " Der Fühler reagiert erst nach ca. " + (n0(L.dead_min)) + " min, die Schätzung wird danach genauer." : "";
     const a = w.accuracy || {}, acc = k => a[k] ? "±" + a[k].median_abs_s + " s (n=" + a[k].n + ")" : "–";
-    $("ww_learned").innerHTML = [["Aufheizrate", L.rate_k_h == null ? "–" : L.rate_k_h + " K/h"], ["Fühler-Totzeit", L.dead_min == null ? "–" : L.dead_min + " min"],
+    $("ww_learned").innerHTML = [["Aufheizrate", L.rate_k_h == null ? "–" : n0(L.rate_k_h) + " K/h"], ["Fühler-Totzeit", L.dead_min == null ? "–" : n0(L.dead_min) + " min"],
       ["Verdichterleistung", L.power_w == null ? "–" : L.power_w + " W"], ["Nachlauf gemischt", L.tail_mixed_s + " s"], ["Nachlauf nur WW", L.tail_wwonly_s + " s"],
-      ["Typische Dauer", w.durations ? w.durations.median_min + " min (" + w.durations.min_min + "–" + w.durations.max_min + ")" : "–"],
+      ["Typische Dauer", w.durations ? n0(w.durations.median_min) + " min (" + n0(w.durations.min_min) + "–" + n0(w.durations.max_min) + ")" : "–"],
       ["Treffer 1 min vorher", acc("60")], ["Treffer 5 min vorher", acc("300")], ["Treffer 10 min vorher", acc("600")]]
       .map(([k, v]) => `<div>${k}<b style="font-size:15px">${v}</b></div>`).join("");
     const rows = (w.last_phases || []).map(p => `<tr><td>${new Date(p.start * 1000).toLocaleString([], {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}</td>` +
-      `<td>${p.dur_min} min</td><td>${p.t_start ?? "–"}→${p.t_end ?? "–"} °C</td><td>${p.rate_k_h ?? "–"} K/h</td><td>${p.p_mean_w ?? "–"} W</td><td>${p.klass}</td>` +
+      `<td>${n0(p.dur_min)} min</td><td>${n1(p.t_start)}→${n1(p.t_end)} °C</td><td>${n0(p.rate_k_h)} K/h</td><td>${p.p_mean_w ?? "–"} W</td><td>${p.klass}</td>` +
       `<td>${p.tail_s ?? "–"} s</td><td>${p.pred_err_s && p.pred_err_s["60"] != null ? p.pred_err_s["60"] + " s" : "–"}</td></tr>`).join("");
     $("ww_tbl").innerHTML = "<tr><th>Start</th><th>Dauer</th><th>Temperatur</th><th>Rate</th><th>Leistung</th><th>Typ</th><th>Nachlauf</th><th>Fehler 1 min vorher</th></tr>" + rows;
   } catch (e) { $("ww_state").textContent = "Warmwasser-Status nicht erreichbar"; }
 }
 
-load().then(() => { refresh(); refreshWW(); });
+load().then(() => { refresh(); refreshWW(); }); 
 setInterval(refresh, 3000);
 setInterval(refreshWW, 3000);
 </script>

@@ -48,7 +48,7 @@ def test_discovery_puts_entities_into_one_device(monkeypatch):
     assert {p["device"]["name"] for p in pl} == {"ZeroExporterPlus"}
     assert {p["unique_id"] for p in pl} == {"zero_control_ww_laeuft", "zero_control_ww_restzeit"}
     states = {c["topic"]: c["payload"] for c in calls if c["topic"].startswith("zero_control/ww/") and "avail" not in c["topic"]}
-    assert states == {"zero_control/ww/laeuft": "ON", "zero_control/ww/restzeit": "12.3"}
+    assert states == {"zero_control/ww/laeuft": "ON", "zero_control/ww/restzeit": "12"}
 
 
 def test_states_only_published_on_change_and_discovery_hourly(monkeypatch):
@@ -59,7 +59,8 @@ def test_states_only_published_on_change_and_discovery_hourly(monkeypatch):
     main.publish_ww({}, {"est_running": True, "est_remaining_min": 5.0}, last)
     assert len(calls) == n                                   # nichts geändert
     main.publish_ww({}, {"est_running": False, "est_remaining_min": 0.0}, last)
-    assert [c["payload"] for c in calls[n:]] == ["OFF", "0.0"]
+    assert [c["payload"] for c in calls[n:]] == ["OFF", "0"]
+    assert all("." not in c["payload"] for c in calls if c["topic"].endswith("restzeit"))   # ganze Minuten
     last["_disc_ts"] -= 3700                                  # Stunde vorbei -> Discovery + Zustände erneut
     m = len(calls)
     main.publish_ww({}, {"est_running": False, "est_remaining_min": 0.0}, last)

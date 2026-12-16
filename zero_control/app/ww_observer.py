@@ -52,7 +52,7 @@ class WWObserver:
             self.phases = history.get("phases", [])[-self.cfg.max_phases:]
             for p in self.phases:
                 if p.get("dead_min") is not None and p.get("rate_k_h") is not None:
-                    self.est.add_phase(p["dead_min"], p["rate_k_h"])
+                    self.est.add_phase(p["dead_min"], p["rate_k_h"], p.get("soll"))
 
     # ------------------------------------------------------------------ Eingabe
     def update(self, ts, T, soll, pump, comp_bin, power_w):
@@ -164,7 +164,7 @@ class WWObserver:
             if cand:
                 errs[str(lead)] = round(cand[-1] - ts)           # Vorhersage Pumpe-aus minus tatsächlich
         rec = {"start": round(ph["start"]), "end": round(ts), "dur_min": round(dur / 60, 1),
-               "soll": ph["soll"], "t_start": t0, "t_end": t_end,
+               "soll": ph["soll"], "t_start": round(t0, 1) if t0 is not None else None, "t_end": round(t_end, 1),
                "dead_min": round(dead, 1) if dead is not None else None,
                "rate_k_h": round(rate, 1) if rate is not None else None,
                "lag_start_s": round(ph["lag_start_s"]) if ph["lag_start_s"] is not None else None,
@@ -172,7 +172,7 @@ class WWObserver:
                "p_mean_w": round(ph["p_sum"] / ph["p_n"]) if ph["p_n"] else None,
                "tail_s": None, "pred_err_s": errs}
         if dead is not None and rate is not None:
-            self.est.add_phase(dead, rate)
+            self.est.add_phase(dead, rate, ph["soll"])
         self.phases.append(rec)
         self.phases = self.phases[-self.cfg.max_phases:]
         if self.comp:
@@ -184,8 +184,8 @@ class WWObserver:
     # ---------------------------------------------------------------- Ausgabe
     def learned(self):
         ps = [p["p_mean_w"] for p in self.phases[-8:] if p.get("p_mean_w") and p["p_mean_w"] >= 500]
-        return {"rate_k_h": round(median(self.est.rates), 1) if self.est.rates else None,
-                "dead_min": round(median(self.est.dead), 1) if self.est.dead else None,
+        return {"rate_k_h": round(self.est._rate(self.soll), 1) if self.est.rates else None,
+                "dead_min": round(self.est._dead(self.soll), 1) if self.est.dead else None,
                 "power_w": round(median(ps)) if ps else None,
                 "tail_mixed_s": self._tail_est("gemischt"), "tail_wwonly_s": self._tail_est("WW-only"),
                 "phases": len(self.phases)}
@@ -249,8 +249,7 @@ class WWObserver:
             s["start_threshold"] = round(soll - self.bcfg.start_k, 1)
             s["stop_threshold"] = round(soll + self.bcfg.stop_k, 1)
             if not self.phase:     # erwartete Dauer einer Phase, die jetzt startet
-                dead = median(self.est.dead) if self.est.dead else self.bcfg.default_dead_min
-                rate = median(self.est.rates) if self.est.rates else self.bcfg.default_rate_k_per_h
+                dead, rate = self.est._dead(soll), self.est._rate(soll)
                 s["expected_total_min"] = round(dead + (self.bcfg.start_k + self.bcfg.stop_k) / rate * 60, 1)
         if self.phase:
             pr = self._predict(ts)
