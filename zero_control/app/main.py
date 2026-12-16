@@ -88,9 +88,7 @@ DEFAULTS = {
     "hk_entity_pump": "",        # Heizkreispumpe (binary), leer = nicht vorhanden
     "hk_entity_valve": "",       # Ventil auf Heizen (binary), optional
     "hk_entity_defrost": "binary_sensor.erdgeschoss_technikraum_lwz303_abtauen",
-    "hk_entity_vl": "",          # Vorlauf (°C), optional
-    "hk_entity_rl": "",          # Rücklauf (°C), optional
-    "hk_entity_flow": "",        # Durchfluss (l/min), optional
+    "hk_entity_last_run": "",    # Sensor „Wärme letzter Lauf“ der Integration (Attribut runs), optional
 }
 NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w": (0, 1000), "target_feed_in_w": (0, 5000),
               "inverter_min_w": (0, 5000), "inverter_max_w": (0, 5000),
@@ -98,8 +96,7 @@ NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w
               "ww_interval_s": (1, 60), "hk_interval_s": (1, 60)}
 ENTITY_KEYS = ["sensor_grid_out", "sensor_grid_in", "limit_entity", "ww_entity_temp", "ww_entity_soll",
                "ww_entity_pump", "ww_entity_comp"]
-HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_valve", "hk_entity_defrost", "hk_entity_vl", "hk_entity_rl",
-                  "hk_entity_flow"]            # optional, leer erlaubt
+HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_valve", "hk_entity_defrost", "hk_entity_last_run"]   # optional, leer erlaubt
 LIST_KEYS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states",
              "ww_entities_power"]
 
@@ -451,6 +448,19 @@ def hk_offline() -> None:
         pass
 
 
+def get_runs(entity_id: str) -> list:
+    """Laufliste aus dem Attribut „runs“ des Integrations-Sensors; leer, wenn nicht konfiguriert oder nicht lesbar."""
+    if not entity_id:
+        return []
+    try:
+        r = requests.get(f"{API}/states/{entity_id}", headers=HEADERS, timeout=5)
+        _note(r)
+        r.raise_for_status()
+        return list(r.json().get("attributes", {}).get("runs") or [])
+    except (requests.RequestException, ValueError):
+        return []
+
+
 def hk_loop() -> None:
     hk, published = HeizkreisStatus(), {}
     while True:
@@ -464,15 +474,13 @@ def hk_loop() -> None:
                 time.sleep(5)
                 continue
             now = time.time()
-            vl, rl = _num_opt(o["hk_entity_vl"]), _num_opt(o["hk_entity_rl"])
-            dt = (vl - rl) if vl is not None and rl is not None else None
-            flow = _num_opt(o["hk_entity_flow"])
             running = hk.update(now, _bin(o["hk_entity_pump"]), _bin_opt(o["hk_entity_valve"]),
-                                _bin_opt(o["hk_entity_defrost"]), dt, flow)
+                                _bin_opt(o["hk_entity_defrost"]))
             snap = hk.snapshot(now)
+            runs = get_runs(o["hk_entity_last_run"])
             with lock:
                 hk_status.clear()
-                hk_status.update(snap, enabled=True, msg="ok", running=running, dt_k=dt, flow_lpm=flow)
+                hk_status.update(snap, enabled=True, msg="ok", running=running, runs=runs)
             if o["hk_publish"]:
                 publish_hk(snap, published)
         except Exception as e:  # Beobachtung darf die Regelung nie beeinflussen
