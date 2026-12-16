@@ -114,8 +114,11 @@ class WWObserver:
             return "gemischt"
         return "WW-only"
 
+    def _tail_samples(self, klass):
+        return [p["tail_s"] for p in self.phases[-12:] if p.get("klass") == klass and p.get("tail_s") is not None]
+
     def _tail_est(self, klass):
-        t = [p["tail_s"] for p in self.phases[-12:] if p.get("klass") == klass and p.get("tail_s") is not None]
+        t = self._tail_samples(klass)
         if len(t) >= 3:
             return median(t)
         return self.bcfg.tail_mixed_s if klass == "gemischt" else self.bcfg.tail_wwonly_s
@@ -188,6 +191,9 @@ class WWObserver:
                 "dead_min": round(self.est._dead(self.soll), 1) if self.est.dead else None,
                 "power_w": round(median(ps)) if ps else None,
                 "tail_mixed_s": self._tail_est("gemischt"), "tail_wwonly_s": self._tail_est("WW-only"),
+                # Nachlauf-Stützpunkte je Klasse; < 3 = Festwert aus BoostConfig statt Messung
+                "tail_mixed_n": len(self._tail_samples("gemischt")),
+                "tail_wwonly_n": len(self._tail_samples("WW-only")),
                 "phases": len(self.phases)}
 
     def accuracy(self):
