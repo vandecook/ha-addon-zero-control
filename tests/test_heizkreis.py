@@ -21,12 +21,9 @@ def test_defrost_and_valve_exclude_running():
     assert s.update(0, True, valve_heat=False) is False and s.reason == "Ventil nicht auf Heizen"
 
 
-def test_delta_t_hysteresis():
+def test_unknown_valve_does_not_block():
     s = HeizkreisStatus()
-    assert s.update(0, True, dt_k=2.0) is True
-    assert s.update(10, True, dt_k=1.0) is True   # zwischen 0,8 und 1,5 K: bleibt aktiv
-    assert s.update(20, True, dt_k=0.5) is True   # Entprellung, noch nicht aus
-    assert s.update(90, True, dt_k=0.5) is False
+    assert s.update(0, True, valve_heat=None) is True
 
 
 def test_unknown_pump_keeps_state():

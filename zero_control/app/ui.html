@@ -54,6 +54,7 @@
   <h2>Fußbodenheizung <small>(Statusgeber, ohne Eingriff)</small></h2>
   <div class="state" id="hk_state">–</div>
   <p><small id="hk_note"></small></p>
+  <table id="hk_runs"></table>
 </section>
 
 <section>
@@ -108,42 +109,37 @@
 </section>
 
 <section>
-  <h2>Warmwasser-Beobachtung</h2>
+  <h2>Wärmepumpe <small>(Beobachtung, ohne Eingriff)</small></h2>
+
+  <h3>Warmwasser-Beobachtung</h3>
   <div class="grid">
     <label>Beobachtung
       <select id="ww_enabled"><option value="true">aktiv (nur lesend)</option><option value="false">aus</option></select></label>
     <label>Abtastintervall (s)<input type="number" id="ww_interval_s"></label>
+    <label>Schätzer in HA veröffentlichen
+      <select id="ww_publish"><option value="true">ja (Gerät „ZeroExporterPlus“ per MQTT)</option><option value="false">nein</option></select></label>
     <label>Speichertemperatur<input id="ww_entity_temp" list="ents"></label>
     <label>Soll-Temperatur aktuell<input id="ww_entity_soll" list="ents"></label>
     <label>WW-Pumpe (binary)<input id="ww_entity_pump" list="ents"></label>
     <label>Verdichter (binary)<input id="ww_entity_comp" list="ents"></label>
   </div>
-  <div class="grid">
-    <label>Schätzer-Sensor in HA veröffentlichen
-      <select id="ww_publish"><option value="true">ja (Gerät „ZeroExporterPlus“ per MQTT)</option><option value="false">nein</option></select></label>
-  </div>
-  <p><small>Legt in HA das Gerät <b>ZeroExporterPlus</b> mit „WW Aufbereitung läuft“ (an/aus) und „WW Restzeit“ (min) an – per MQTT-Discovery, braucht die MQTT-Integration.
-  Zum Überlagern in der Historie: WP-Leistung, WW-Pumpe/Verdichter der WP und diese Entitäten.</small></p>
   <p><b>WP-Leistung</b> (E10, werden summiert, z. B. L1+L2+L3)</p>
   <div id="ww_entities_power"></div>
-</section>
+  <p><small>Legt in HA das Gerät <b>ZeroExporterPlus</b> mit „WW Aufbereitung läuft“ und „WW Restzeit“ an (MQTT-Discovery).</small></p>
 
-<section>
-  <h2>Fußbodenheizung</h2>
+  <h3>Fußbodenheizung</h3>
   <div class="grid">
     <label>Beobachtung
       <select id="hk_enabled"><option value="true">aktiv (nur lesend)</option><option value="false">aus</option></select></label>
     <label>Abtastintervall (s)<input type="number" id="hk_interval_s"></label>
+    <label>In HA veröffentlichen
+      <select id="hk_publish"><option value="true">ja (Gerät „ZeroExporterPlus“)</option><option value="false">nein</option></select></label>
     <label>Heizkreispumpe (binary)<input id="hk_entity_pump" list="ents"></label>
     <label>Ventil auf Heizen (binary, optional)<input id="hk_entity_valve" list="ents"></label>
     <label>Abtauen (binary, optional)<input id="hk_entity_defrost" list="ents"></label>
-    <label>Vorlauf (°C, optional)<input id="hk_entity_vl" list="ents"></label>
-    <label>Rücklauf (°C, optional)<input id="hk_entity_rl" list="ents"></label>
-    <label>Durchfluss (l/min, optional)<input id="hk_entity_flow" list="ents"></label>
-    <label>In HA veröffentlichen
-      <select id="hk_publish"><option value="true">ja (Gerät „ZeroExporterPlus“)</option><option value="false">nein</option></select></label>
+    <label>Wärme-Laufliste (Sensor „Wärme letzter Lauf“ der Integration, optional)<input id="hk_entity_last_run" list="ents"></label>
   </div>
-  <p><small>Läuft = Pumpe an, Ventil auf Heizen, nicht abtauend und (falls Fühler vorhanden) ΔT über Schwelle. Leere Felder werden ignoriert.</small></p>
+  <p><small>Läuft = Pumpe an, Ventil auf Heizen (falls vorhanden) und nicht abtauend. Leere Felder werden ignoriert.</small></p>
 </section>
 
 <button class="main" type="submit">Speichern</button><span id="msg"></span>
@@ -155,7 +151,7 @@
 // Relative Pfade, damit es hinter dem Ingress-Präfix funktioniert.
 const LISTS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states", "ww_entities_power"];
 const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","ww_interval_s", "hk_interval_s"];
-const TEXTS = ["mqtt_topic","limit_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_valve","hk_entity_defrost","hk_entity_vl","hk_entity_rl","hk_entity_flow"];
+const TEXTS = ["mqtt_topic","limit_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_valve","hk_entity_defrost","hk_entity_last_run"];
 let lists = {}, names = {};
 
 const $ = id => document.getElementById(id);
@@ -266,7 +262,11 @@ async function refreshHK() {
     const h = await fetch("api/hk").then(r => r.json());
     if (!h.enabled) { $("hk_state").textContent = "Beobachtung " + (h.msg || "aus"); $("hk_note").textContent = ""; return; }
     $("hk_state").textContent = h.running ? "läuft" : "läuft nicht";
-    $("hk_note").textContent = (h.reason || "") + (h.dt_k != null ? " · ΔT " + n1(h.dt_k) + " K" : "") + (h.flow_lpm != null ? " · Durchfluss " + n1(h.flow_lpm) + " l/min" : "");
+    $("hk_note").textContent = h.reason || "";
+    const runs = h.runs || [];
+    $("hk_runs").innerHTML = runs.length ? "<tr><th>Start</th><th>Dauer</th><th>Wärme</th><th>Abtauungen</th></tr>" + runs.slice(0, 10).map(r =>
+      `<tr><td>${new Date(r.start).toLocaleString([], {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}</td>` +
+      `<td>${n0(r.duration_min)} min</td><td>${r.heat_kwh == null ? "–" : Number(r.heat_kwh).toFixed(2) + " kWh"}</td><td>${r.defrost_count ?? "–"}</td></tr>`).join("") : "";
   } catch (e) { $("hk_state").textContent = "Heizkreis-Status nicht erreichbar"; }
 }
 
