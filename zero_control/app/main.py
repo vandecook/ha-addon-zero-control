@@ -86,7 +86,6 @@ DEFAULTS = {
     "hk_interval_s": 5,
     "hk_publish": True,
     "hk_entity_pump": "",        # Heizkreispumpe (binary), leer = nicht vorhanden
-    "hk_entity_valve": "",       # Ventil auf Heizen (binary), optional
     "hk_entity_defrost": "binary_sensor.erdgeschoss_technikraum_lwz303_abtauen",
     "hk_entity_last_run": "",    # Sensor „Wärme letzter Lauf“ der Integration (Attribut runs), optional
 }
@@ -96,7 +95,7 @@ NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w
               "ww_interval_s": (1, 60), "hk_interval_s": (1, 60)}
 ENTITY_KEYS = ["sensor_grid_out", "sensor_grid_in", "limit_entity", "ww_entity_temp", "ww_entity_soll",
                "ww_entity_pump", "ww_entity_comp"]
-HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_valve", "hk_entity_defrost", "hk_entity_last_run"]   # optional, leer erlaubt
+HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_defrost", "hk_entity_last_run"]   # optional, leer erlaubt
 LIST_KEYS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states",
              "ww_entities_power"]
 
@@ -385,7 +384,8 @@ def ww_loop() -> None:
         except Exception as e:  # Beobachtung darf die Regelung nie beeinflussen
             print(f"WW-Beobachtung Fehler: {e!r}", flush=True)
             with lock:
-                ww_status.update(msg=f"Fehler: {e}")
+                ww_status.clear()
+                ww_status.update(enabled=True, msg=f"Fehler: {e}")
         time.sleep(max(1, o["ww_interval_s"]))
 
 
@@ -420,6 +420,8 @@ def hk_discovery() -> list:
 
 
 def publish_hk(snap: dict, last: dict) -> None:
+    if snap.get("running") is None:       # unbekannt: keinen Zustand veröffentlichen
+        return
     now = time.time()
     msgs = []
     if now - last.get("_disc_ts", 0) > 3600:
@@ -475,9 +477,11 @@ def hk_loop() -> None:
                 time.sleep(5)
                 continue
             now = time.time()
-            running = hk.update(now, _bin(o["hk_entity_pump"]), _bin_opt(o["hk_entity_valve"]),
-                                _bin_opt(o["hk_entity_defrost"]))
+            pump = _bin(o["hk_entity_pump"])
+            running = hk.update(now, pump, _bin_opt(o["hk_entity_defrost"]))
             snap = hk.snapshot(now)
+            if pump is None:                      # Pumpe unbekannt (z. B. unavailable): nicht als „läuft“ melden
+                running, snap["running"], snap["reason"] = None, None, "Pumpe unbekannt"
             runs = get_runs(o["hk_entity_last_run"])
             with lock:
                 hk_status.clear()
@@ -487,7 +491,8 @@ def hk_loop() -> None:
         except Exception as e:  # Beobachtung darf die Regelung nie beeinflussen
             print(f"HK-Beobachtung Fehler: {e!r}", flush=True)
             with lock:
-                hk_status.update(msg=f"Fehler: {e}")
+                hk_status.clear()
+                hk_status.update(enabled=True, msg=f"Fehler: {e}", running=None)
         time.sleep(max(1, o["hk_interval_s"]))
 
 

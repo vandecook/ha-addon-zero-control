@@ -15,15 +15,9 @@ def test_pump_on_means_running_and_off_is_debounced():
     assert s.reason == "Pumpe aus"
 
 
-def test_defrost_and_valve_exclude_running():
+def test_defrost_excludes_running():
     s = HeizkreisStatus()
     assert s.update(0, True, defrost=True) is False and s.reason == "Abtauen"
-    assert s.update(0, True, valve_heat=False) is False and s.reason == "Ventil nicht auf Heizen"
-
-
-def test_unknown_valve_does_not_block():
-    s = HeizkreisStatus()
-    assert s.update(0, True, valve_heat=None) is True
 
 
 def test_unknown_pump_keeps_state():
