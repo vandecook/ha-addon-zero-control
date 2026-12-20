@@ -81,6 +81,9 @@ DEFAULTS = {
     "ww_publish": True,
     "ww_entities_power": ["sensor.e10_lwz303_active_power_in_l1", "sensor.e10_lwz303_active_power_in_l2",
                           "sensor.e10_lwz303_active_power_in_l3"],
+    # Energiezähler je WW-Phase, z. B. aus heat-pump-performance (optional, leer = aus)
+    "ww_entity_heat": "sensor.wp_lwz303_hp_calc_thermal_energy",
+    "ww_entity_el": "sensor.wp_lwz303_hp_electrical_energy",
     # Fußbodenheizung: nur Statusgeber läuft / läuft nicht (keine Energieberechnung)
     "hk_enabled": True,
     "hk_interval_s": 5,
@@ -96,6 +99,7 @@ NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w
 ENTITY_KEYS = ["sensor_grid_out", "sensor_grid_in", "limit_entity", "ww_entity_temp", "ww_entity_soll",
                "ww_entity_pump", "ww_entity_comp"]
 HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_defrost", "hk_entity_last_run"]   # optional, leer erlaubt
+OPT_ENTITY_KEYS = HK_ENTITY_KEYS + ["ww_entity_heat", "ww_entity_el"]
 LIST_KEYS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states",
              "ww_entities_power"]
 
@@ -137,7 +141,7 @@ def validate(new: dict) -> dict:
         elif k == "mqtt_topic":
             if not isinstance(v, str) or not v.strip() or len(v) > 200:
                 raise ValueError("mqtt_topic ungültig")
-        elif k in HK_ENTITY_KEYS:
+        elif k in OPT_ENTITY_KEYS:
             if not isinstance(v, str) or (v and not ENTITY_RE.match(v)):
                 raise ValueError(f"{k}: ungültige Entity-ID (leer = nicht vorhanden)")
         elif k in ENTITY_KEYS:
@@ -369,7 +373,8 @@ def ww_loop() -> None:
             ps = [get_w(e) for e in o["ww_entities_power"]]
             power = sum(p for p in ps if p is not None) if any(p is not None for p in ps) else None
             obs.update(now, get_w(o["ww_entity_temp"]), get_w(o["ww_entity_soll"]),
-                       _bin(o["ww_entity_pump"]), _bin(o["ww_entity_comp"]), power)
+                       _bin(o["ww_entity_pump"]), _bin(o["ww_entity_comp"]), power,
+                       _num_opt(o["ww_entity_heat"]), _num_opt(o["ww_entity_el"]))
             snap = obs.snapshot(now)
             with lock:
                 ww_status.clear(); ww_status.update(snap, enabled=True, msg="ok")
