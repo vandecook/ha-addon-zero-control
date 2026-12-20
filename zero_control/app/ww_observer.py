@@ -20,6 +20,13 @@ class ObsConfig:
     tail_wait_s: float = 300        # so lange auf den Verdichter-Stopp nach Pumpe-aus warten
     max_phases: int = 100
     max_est_run_min: float = 150    # Schätzer meldet spätestens dann 'läuft nicht' (Messdaten: max. ~90 min)
+    # Überlauf: Pumpe läuft nach Erreichen von Soll + stop_k noch weiter (Messung Dez. 2026: ~45-110 s).
+    overrun_default_s: float = 40   # gilt, bis >= 3 Phasen gemessen sind
+    overrun_max_s: float = 240
+    # Energiezähler (z. B. heat-pump-performance: berechnete Wärme, elektrische Energie), optional
+    counter_max_age_s: float = 120  # älterer Zählerstand gilt an einer Phasengrenze als unbekannt
+    counter_max_step_kwh: float = 30  # größerer Zuwachs je Phase = Zählersprung, wird verworfen
+    cop_min_el_kwh: float = 0.05    # darunter kein COP (Auflösung 0.01 kWh)
 
 
 def _slope_k_per_h(samples, now, window_s=360):
@@ -48,6 +55,8 @@ class WWObserver:
         self.comp_off_since = None
         self.est_reason = ""
         self.latched_off = False           # Schätzer hat für diese Phase bereits 'Ende' gemeldet
+        self.counters = {"heat": None, "el": None}   # Name -> (ts, kWh), letzter gültiger Stand
+        self.pending_c = None              # Zählerstände bei Pumpe-aus, für den Nachlauf
         if history:
             self.phases = history.get("phases", [])[-self.cfg.max_phases:]
             for p in self.phases:
@@ -55,9 +64,15 @@ class WWObserver:
                     self.est.add_phase(p["dead_min"], p["rate_k_h"], p.get("soll"))
 
     # ------------------------------------------------------------------ Eingabe
-    def update(self, ts, T, soll, pump, comp_bin, power_w):
-        """Ein Messtakt. None = Wert unbekannt (Zustand bleibt erhalten)."""
+    def update(self, ts, T, soll, pump, comp_bin, power_w, heat_kwh=None, el_kwh=None):
+        """Ein Messtakt. None = Wert unbekannt (Zustand bleibt erhalten).
+
+        heat_kwh / el_kwh: optionale Gesamtzähler (Wärme, elektrische Energie). Sie werden nur an den
+        Phasengrenzen abgelesen und beeinflussen die Schätzung nicht."""
         self.last_ts = ts
+        for name, v in (("heat", heat_kwh), ("el", el_kwh)):
+            if v is not None:
+                self.counters[name] = (ts, float(v))
         if soll is not None and soll > 20:
             self.soll = soll
         self.power = power_w if power_w is not None else self.power
@@ -87,7 +102,9 @@ class WWObserver:
                 tail = ts - self.pending.pop("_end")
                 if 0 <= tail <= self.cfg.tail_wait_s:
                     self.pending["tail_s"] = round(tail)
+                    self._book_energy(self.pending, self.pending_c, self._read_counters(ts), "_tail")
                 self.pending = None
+                self.pending_c = None
             self.run = None
         self.comp = on
         if on and self.run is not None and power_w is not None:
@@ -101,12 +118,43 @@ class WWObserver:
             if self.pending is not None:                       # neue Phase vor Verdichter-Stopp
                 self.pending.pop("_end", None)
                 self.pending = None
+                self.pending_c = None
             self.latched_off = False
             self.phase = {"start": ts, "soll": self.soll, "t_start": self.T, "lag_start_s": lag,
                           "run_start": run_start, "T": [(ts, self.T)] if self.T is not None else [],
-                          "preds": [], "p_sum": 0.0, "p_n": 0}
+                          "preds": [], "p_sum": 0.0, "p_n": 0, "reach": None,
+                          "c0": self._read_counters(ts)}
         elif not pump and self.phase is not None:
             self._finish_phase(ts)
+
+    # ---------------------------------------------------------------- Energie
+    def _read_counters(self, ts):
+        """Zählerstände für eine Phasengrenze; zu alt oder nie gelesen = None."""
+        out = {}
+        for name, c in self.counters.items():
+            out[name] = c[1] if c is not None and ts - c[0] <= self.cfg.counter_max_age_s else None
+        return out
+
+    def _delta(self, a, b):
+        if a is None or b is None:
+            return None
+        d = b - a
+        if d < -1e-6 or d > self.cfg.counter_max_step_kwh:   # Rücksprung/Reset oder Sprung
+            return None
+        return round(max(d, 0.0), 3)
+
+    def _book_energy(self, rec, c_from, c_to, suffix=""):
+        """Wärme, elektrische Energie und COP zwischen zwei Zählerständen in rec eintragen."""
+        if not c_from or not c_to:
+            return
+        heat = self._delta(c_from.get("heat"), c_to.get("heat"))
+        el = self._delta(c_from.get("el"), c_to.get("el"))
+        if heat is not None:
+            rec["heat" + suffix + "_kwh"] = heat
+        if el is not None:
+            rec["el" + suffix + "_kwh"] = el
+        if not suffix and heat is not None and el is not None and el >= self.cfg.cop_min_el_kwh:
+            rec["cop"] = round(heat / el, 2)
 
     # ---------------------------------------------------------------- Phase
     def _class(self, lag):
@@ -123,8 +171,19 @@ class WWObserver:
             return median(t)
         return self.bcfg.tail_mixed_s if klass == "gemischt" else self.bcfg.tail_wwonly_s
 
+    def _overrun_samples(self):
+        return [p["overrun_s"] for p in self.phases[-12:] if p.get("overrun_s") is not None]
+
+    def _overrun_est(self):
+        o = self._overrun_samples()
+        v = median(o) if len(o) >= 3 else self.cfg.overrun_default_s
+        return min(max(v, 0.0), self.cfg.overrun_max_s)
+
     def _track_phase(self, ts, power_w):
         ph = self.phase
+        if (ph["reach"] is None and self.T is not None and ph["soll"] is not None
+                and self.T >= ph["soll"] + self.bcfg.stop_k - 1e-6):
+            ph["reach"] = ts                  # Abschaltschwelle erstmals erreicht
         if self.T is not None and (not ph["T"] or ts - ph["T"][-1][0] >= 10):
             ph["T"].append((ts, self.T))
         if power_w is not None and ts - ph["start"] >= 60:
@@ -140,10 +199,14 @@ class WWObserver:
             return None
         elapsed = (ts - ph["start"]) / 60
         slope = _slope_k_per_h(self.samples, ts) or 0.0
-        rem = self.est.remaining_min(self.T, ph["soll"], elapsed, slope, ph["t_start"])
+        overrun = self._overrun_est()
+        if ph["reach"] is not None:           # Schwelle erreicht: Pumpe aus nach gelerntem Überlauf
+            off = max(ph["reach"] + overrun, ts)
+        else:
+            off = ts + self.est.remaining_min(self.T, ph["soll"], elapsed, slope, ph["t_start"]) * 60 + overrun
+        rem = (off - ts) / 60
         klass = self._class(ph["lag_start_s"])
         tail = self._tail_est(klass)
-        off = ts + rem * 60
         return {"remaining_min": rem, "pump_off_ts": off, "comp_stop_ts": off + tail,
                 "klass": klass, "tail_s": tail, "slope_k_h": slope}
 
@@ -166,6 +229,7 @@ class WWObserver:
             cand = [p for t, p in ph["preds"] if t <= ts - lead]
             if cand:
                 errs[str(lead)] = round(cand[-1] - ts)           # Vorhersage Pumpe-aus minus tatsächlich
+        overrun = ts - ph["reach"] if ph.get("reach") is not None else None
         rec = {"start": round(ph["start"]), "end": round(ts), "dur_min": round(dur / 60, 1),
                "soll": ph["soll"], "t_start": round(t0, 1) if t0 is not None else None, "t_end": round(t_end, 1),
                "dead_min": round(dead, 1) if dead is not None else None,
@@ -173,7 +237,10 @@ class WWObserver:
                "lag_start_s": round(ph["lag_start_s"]) if ph["lag_start_s"] is not None else None,
                "klass": self._class(ph["lag_start_s"]),
                "p_mean_w": round(ph["p_sum"] / ph["p_n"]) if ph["p_n"] else None,
-               "tail_s": None, "pred_err_s": errs}
+               "tail_s": None, "pred_err_s": errs,
+               "overrun_s": round(overrun) if overrun is not None and overrun <= 600 else None}
+        c1 = self._read_counters(ts)
+        self._book_energy(rec, ph.get("c0"), c1)
         if dead is not None and rate is not None:
             self.est.add_phase(dead, rate, ph["soll"])
         self.phases.append(rec)
@@ -181,6 +248,7 @@ class WWObserver:
         if self.comp:
             rec["_end"] = ts                  # wartet auf Verdichter-Stopp (Nachlauf)
             self.pending = rec
+            self.pending_c = c1
         else:
             rec["tail_s"] = 0                 # Verdichter war schon aus
 
@@ -194,7 +262,16 @@ class WWObserver:
                 # Nachlauf-Stützpunkte je Klasse; < 3 = Festwert aus BoostConfig statt Messung
                 "tail_mixed_n": len(self._tail_samples("gemischt")),
                 "tail_wwonly_n": len(self._tail_samples("WW-only")),
-                "phases": len(self.phases)}
+                # Überlauf nach Erreichen der Abschaltschwelle; < 3 = Festwert
+                "overrun_s": round(self._overrun_est()), "overrun_n": len(self._overrun_samples()),
+                "phases": len(self.phases), **self._energy_stats()}
+
+    def _energy_stats(self):
+        """Median Wärme / COP je Phase aus den Zählern (nur Statistik, keine Rückwirkung auf die Schätzung)."""
+        h = [p["heat_kwh"] for p in self.phases[-12:] if p.get("heat_kwh") is not None]
+        c = [p["cop"] for p in self.phases[-12:] if p.get("cop") is not None]
+        return {"heat_kwh": round(median(h), 2) if h else None, "heat_n": len(h),
+                "cop": round(median(c), 2) if c else None, "cop_n": len(c)}
 
     def accuracy(self):
         out = {}
@@ -256,7 +333,8 @@ class WWObserver:
             s["stop_threshold"] = round(soll + self.bcfg.stop_k, 1)
             if not self.phase:     # erwartete Dauer einer Phase, die jetzt startet
                 dead, rate = self.est._dead(soll), self.est._rate(soll)
-                s["expected_total_min"] = round(dead + (self.bcfg.start_k + self.bcfg.stop_k) / rate * 60, 1)
+                s["expected_total_min"] = round(dead + (self.bcfg.start_k + self.bcfg.stop_k) / rate * 60
+                                                + self._overrun_est() / 60, 1)
         if self.phase:
             pr = self._predict(ts)
             s["phase"] = {"elapsed_min": round((ts - self.phase["start"]) / 60, 1),

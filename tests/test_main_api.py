@@ -79,3 +79,15 @@ def test_publish_errors_are_throttled(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert out.count("nicht veröffentlicht") <= 5 and out.count("nicht veröffentlicht") >= 2
     assert out.count("zero_control/ww/laeuft nicht") == 1    # je Topic nur einmal
+
+
+def test_energy_counter_entities_are_optional():
+    cfg = dict(main.DEFAULTS, ww_entity_heat="", ww_entity_el="")
+    out = main.validate(cfg)
+    assert out["ww_entity_heat"] == "" and out["ww_entity_el"] == ""
+    try:
+        main.validate(dict(main.DEFAULTS, ww_entity_heat="kein sensor"))
+    except ValueError as e:
+        assert "ww_entity_heat" in str(e)
+    else:
+        raise AssertionError("ungültige Entity-ID muss abgelehnt werden")

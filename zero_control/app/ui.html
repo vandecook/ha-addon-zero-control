@@ -43,8 +43,7 @@
 <section>
   <h2>Live-Status</h2>
   <div class="kv">
-    <div>Warmwasser<b id="st_ww">–</b></div>
-    <div>Fußbodenheizung<b id="st_hk">–</b></div>
+    <div>Wärmepumpe<b id="st_wp">–</b><small id="st_wp_sub"></small></div>
     <div>WR geregelt<b id="st_wr">–</b></div>
     <div>WR ungeregelt<b id="st_wru">–</b></div>
     <div>WR-Limit (Soll)<b id="st_wrl">–</b></div>
@@ -132,6 +131,12 @@
   </div>
   <p><b>WP-Leistung</b> (E10, werden summiert, z. B. L1+L2+L3)</p>
   <div id="ww_entities_power"></div>
+  <p><b>Energie je Phase</b> (Gesamtzähler in kWh, z. B. aus heat-pump-performance; optional)</p>
+  <div class="grid">
+    <label>Wärme (z. B. „Berechnete Wärmeenergie“)<input id="ww_entity_heat" list="ents"></label>
+    <label>Elektrische Energie<input id="ww_entity_el" list="ents"></label>
+  </div>
+  <p><small>Wird nur an Pumpe an / Pumpe aus / Verdichter-Stopp abgelesen und ergibt Wärme, Strom und COP je Phase. Kein Einfluss auf die Schätzung. Leere Felder werden ignoriert.</small></p>
   <p><small>Legt in HA das Gerät <b>ZeroExporterPlus</b> mit „WW Aufbereitung läuft“ und „WW Restzeit“ an (MQTT-Discovery).</small></p>
 
   <h3>Fußbodenheizung</h3>
@@ -142,11 +147,10 @@
     <label>In HA veröffentlichen
       <select id="hk_publish"><option value="true">ja (Gerät „ZeroExporterPlus“)</option><option value="false">nein</option></select></label>
     <label>Heizkreispumpe (binary)<input id="hk_entity_pump" list="ents"></label>
-    <label>Ventil auf Heizen (binary, optional)<input id="hk_entity_valve" list="ents"></label>
     <label>Abtauen (binary, optional)<input id="hk_entity_defrost" list="ents"></label>
     <label>Wärme-Laufliste (Sensor „Wärme letzter Lauf“ der Integration, optional)<input id="hk_entity_last_run" list="ents"></label>
   </div>
-  <p><small>Läuft = Pumpe an, Ventil auf Heizen (falls vorhanden) und nicht abtauend. Leere Felder werden ignoriert.</small></p>
+  <p><small>Läuft = Pumpe an und nicht abtauend. Leere Felder werden ignoriert.</small></p>
 </section>
 
 <button class="main" type="submit">Speichern</button><span id="msg"></span>
@@ -158,7 +162,7 @@
 // Relative Pfade, damit es hinter dem Ingress-Präfix funktioniert.
 const LISTS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states", "ww_entities_power"];
 const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","ww_interval_s", "hk_interval_s"];
-const TEXTS = ["mqtt_topic","limit_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_valve","hk_entity_defrost","hk_entity_last_run"];
+const TEXTS = ["mqtt_topic","limit_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_defrost","hk_entity_last_run","ww_entity_heat","ww_entity_el"];
 let lists = {}, names = {};
 
 const $ = id => document.getElementById(id);
@@ -232,11 +236,20 @@ const n0 = v => v == null ? "–" : Math.round(v);
 const mm = m => m == null ? "–" : (m >= 60 ? Math.floor(m / 60) + " h " + Math.round(m % 60) + " min" : Math.round(m) + " min");
 const hhmm = ts => ts ? new Date(ts * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "–";
 
+let wwRun = false, hkRun = false;
+function updWP() {
+  const on = [wwRun === true && "Warmwasser", hkRun === true && "Fußbodenheizung"].filter(Boolean);
+  const unknown = wwRun === null || hkRun === null;
+  $("st_wp").textContent = on.length ? "läuft" : unknown ? "unbekannt" : "läuft nicht";
+  $("st_wp_sub").textContent = on.join(" · ");
+}
+
 async function refreshWW() {
   try {
     const w = await fetch("api/ww").then(r => r.json());
-    if (!w.enabled) { $("ww_state").textContent = "Beobachtung " + (w.msg || "aus"); $("st_ww").textContent = "aus"; return; }
-    $("st_ww").textContent = w.est_running ? "läuft" : "läuft nicht";
+    if (!w.enabled) { $("ww_state").textContent = "Beobachtung " + (w.msg || "aus"); wwRun = false; updWP(); return; }
+    if (w.msg && w.msg.startsWith("Fehler")) { $("ww_state").textContent = w.msg; wwRun = null; updWP(); return; }
+    wwRun = !!w.est_running; updWP();
     const ph = w.phase, L = w.learned || {};
     $("ww_state").textContent = w.state + (ph ? " · " + ph.klass : "") + " · Schätzer: " + (w.est_running ? "läuft" : "läuft nicht") + (w.est_reason && !w.est_running ? " (" + w.est_reason + ")" : "");
     const kv = [["Speicher", w.T == null ? "–" : w.T.toFixed(1) + " °C"], ["Soll", n1(w.soll) + " °C"],
@@ -257,28 +270,35 @@ async function refreshWW() {
     const a = w.accuracy || {}, acc = k => a[k] ? "±" + a[k].median_abs_s + " s (n=" + a[k].n + ")" : "–";
     $("ww_learned").innerHTML = [["Aufheizrate", L.rate_k_h == null ? "–" : n0(L.rate_k_h) + " K/h"], ["Fühler-Totzeit", L.dead_min == null ? "–" : n0(L.dead_min) + " min"],
       ["Verdichterleistung", L.power_w == null ? "–" : L.power_w + " W"], ["Nachlauf gemischt", L.tail_mixed_s + " s" + (L.tail_mixed_n < 3 ? " (Festwert, wenig Daten)" : " (n=" + L.tail_mixed_n + ")")], ["Nachlauf nur WW", L.tail_wwonly_s + " s" + (L.tail_wwonly_n < 3 ? " (Festwert, wenig Daten)" : " (n=" + L.tail_wwonly_n + ")")],
+      ["Überlauf nach Schwelle", L.overrun_s == null ? "–" : L.overrun_s + " s" + (L.overrun_n < 3 ? " (Festwert, wenig Daten)" : " (n=" + L.overrun_n + ")")],
+      ["Wärme je Phase", L.heat_kwh == null ? "–" : L.heat_kwh.toFixed(2) + " kWh (n=" + L.heat_n + ")"],
+      ["COP Warmwasser", L.cop == null ? "–" : L.cop.toFixed(2) + " (n=" + L.cop_n + ")"],
       ["Typische Dauer", w.durations ? n0(w.durations.median_min) + " min (" + n0(w.durations.min_min) + "–" + n0(w.durations.max_min) + ")" : "–"],
       ["Treffer 1 min vorher", acc("60")], ["Treffer 5 min vorher", acc("300")], ["Treffer 10 min vorher", acc("600")]]
       .map(([k, v]) => `<div>${k}<b style="font-size:15px">${v}</b></div>`).join("");
     const rows = (w.last_phases || []).map(p => `<tr><td>${new Date(p.start * 1000).toLocaleString([], {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}</td>` +
       `<td>${n0(p.dur_min)} min</td><td>${n1(p.t_start)}→${n1(p.t_end)} °C</td><td>${n0(p.rate_k_h)} K/h</td><td>${p.p_mean_w ?? "–"} W</td><td>${p.klass}</td>` +
-      `<td>${p.tail_s ?? "–"} s</td><td>${p.pred_err_s && p.pred_err_s["60"] != null ? p.pred_err_s["60"] + " s" : "–"}</td></tr>`).join("");
-    $("ww_tbl").innerHTML = "<tr><th>Start</th><th>Dauer</th><th>Temperatur</th><th>Rate</th><th>Leistung</th><th>Typ</th><th>Nachlauf</th><th>Fehler 1 min vorher</th></tr>" + rows;
-  } catch (e) { $("ww_state").textContent = "Warmwasser-Status nicht erreichbar"; }
+      `<td>${p.tail_s ?? "–"} s</td>` +
+      `<td title="${p.heat_tail_kwh == null ? "" : "Nachlauf: " + p.heat_tail_kwh.toFixed(2) + " kWh"}">${p.heat_kwh == null ? "–" : p.heat_kwh.toFixed(2) + " kWh"}</td>` +
+      `<td title="${p.el_kwh == null ? "" : "Strom: " + p.el_kwh.toFixed(2) + " kWh"}">${p.cop == null ? "–" : p.cop.toFixed(2)}</td>` +
+      `<td>${p.pred_err_s && p.pred_err_s["60"] != null ? p.pred_err_s["60"] + " s" : "–"}</td></tr>`).join("");
+    $("ww_tbl").innerHTML = "<tr><th>Start</th><th>Dauer</th><th>Temperatur</th><th>Rate</th><th>Leistung</th><th>Typ</th><th>Nachlauf</th><th>Wärme</th><th>COP</th><th>Fehler 1 min vorher</th></tr>" + rows;
+  } catch (e) { $("ww_state").textContent = "Warmwasser-Status nicht erreichbar"; wwRun = null; updWP(); }
 }
 
 async function refreshHK() {
   try {
     const h = await fetch("api/hk").then(r => r.json());
-    if (!h.enabled) { $("hk_state").textContent = "Beobachtung " + (h.msg || "aus"); $("hk_note").textContent = ""; $("st_hk").textContent = "aus"; return; }
-    $("hk_state").textContent = h.running ? "läuft" : "läuft nicht";
-    $("st_hk").textContent = h.running ? "läuft" : "läuft nicht";
+    if (!h.enabled) { $("hk_state").textContent = "Beobachtung " + (h.msg || "aus"); $("hk_note").textContent = ""; hkRun = false; updWP(); return; }
+    if (h.msg && h.msg.startsWith("Fehler")) { $("hk_state").textContent = h.msg; hkRun = null; updWP(); return; }
+    $("hk_state").textContent = h.running === null ? "unbekannt" : h.running ? "läuft" : "läuft nicht";
+    hkRun = h.running === null ? null : !!h.running; updWP();
     $("hk_note").textContent = h.reason || "";
     const runs = h.runs || [];
     $("hk_runs").innerHTML = runs.length ? "<tr><th>Start</th><th>Dauer</th><th>Wärme</th><th>Abtauungen</th></tr>" + runs.slice(0, 10).map(r =>
       `<tr><td>${new Date(r.start).toLocaleString([], {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}</td>` +
       `<td>${n0(r.duration_min)} min</td><td>${r.heat_kwh == null ? "–" : Number(r.heat_kwh).toFixed(2) + " kWh"}</td><td>${r.defrost_count ?? "–"}</td></tr>`).join("") : "";
-  } catch (e) { $("hk_state").textContent = "Heizkreis-Status nicht erreichbar"; }
+  } catch (e) { $("hk_state").textContent = "Heizkreis-Status nicht erreichbar"; hkRun = null; updWP(); }
 }
 
 load().then(() => { refresh(); refreshWW(); refreshHK(); });

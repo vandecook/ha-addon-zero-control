@@ -95,3 +95,130 @@ def test_short_power_dip_within_grace_is_ignored():
     run(o, 600, 1200, 42.0, 10, True, True, 1300, dead_s=300)
     run(o, 1200, 1210, 44.0, 0, True, False, 60)                 # nur 10 s
     assert o.snapshot(1210)["est_running"] is True
+
+
+def _ww_only_with_overrun(o, t0, overrun_s):
+    """Reiner WW-Lauf: T erreicht Soll + 1.9 (45.9) und die Pumpe läuft noch overrun_s weiter."""
+    run(o, t0, t0 + 300, 42.0, 0, False, False, 40)
+    reach = t0 + 300 + 300 + 3.9 / 10 * 3600                       # Totzeit 300 s, 10 K/h
+    run(o, t0 + 300, reach + overrun_s, 42.0, 10, True, True, 1300, dead_s=300)
+    run(o, reach + overrun_s, reach + overrun_s + 300, 46.0, 0, False, False, 40)
+    return reach
+
+
+def test_overrun_after_threshold_is_learned():
+    o = WWObserver()
+    t = 0
+    for _ in range(3):
+        _ww_only_with_overrun(o, t, 90)
+        t += 4000
+    assert all(90 <= p["overrun_s"] <= 110 for p in o.phases)
+    L = o.learned()
+    assert L["overrun_n"] == 3 and 90 <= L["overrun_s"] <= 110
+
+
+def test_estimator_stays_on_during_overrun_with_learned_value():
+    o = WWObserver()
+    t = 0
+    for _ in range(3):
+        _ww_only_with_overrun(o, t, 90)
+        t += 4000
+    # vierte Phase: kurz nach Erreichen der Schwelle muss der Schätzer noch 'läuft' melden
+    run(o, t, t + 300, 42.0, 0, False, False, 40)
+    reach = t + 300 + 300 + 3.9 / 10 * 3600
+    run(o, t + 300, reach + 60, 42.0, 10, True, True, 1300, dead_s=300)
+    s = o.snapshot(reach + 60)
+    assert s["est_running"] is True and 0 < s["phase"]["remaining_min"] <= 1
+
+
+def test_overrun_default_used_without_history():
+    o = WWObserver()
+    assert o.learned()["overrun_s"] == ObsConfig().overrun_default_s and o.learned()["overrun_n"] == 0
+
+
+# ---------------------------------------------------------------- Energiezähler je Phase
+class Counters:
+    """Gesamtzähler Wärme / Strom (kWh), integriert mit konstanter Leistung, 0.01 kWh Auflösung wie HPP."""
+
+    def __init__(self, heat=1000.0, el=500.0):
+        self.heat, self.el = heat, el
+
+
+def run_e(obs, c, t_from, t_to, T0, rate_k_h, pump, comp, power, heat_kw, el_kw,
+          soll=44.0, dt=5, dead_s=0, missing=False):
+    t = t_from
+    while t < t_to:
+        el = t - t_from
+        T = T0 + (max(el - dead_s, 0) / 3600) * rate_k_h
+        c.heat += heat_kw * dt / 3600
+        c.el += el_kw * dt / 3600
+        h, e = (None, None) if missing else (round(c.heat, 2), round(c.el, 2))
+        obs.update(t, round(T, 1), soll, pump, comp, power, h, e)
+        t += dt
+    return T0 + (max(t_to - t_from - dead_s, 0) / 3600) * rate_k_h
+
+
+def test_phase_energy_and_cop_from_counters():
+    o, c = WWObserver(), Counters()
+    run_e(o, c, 0, 600, 42.0, 0, False, False, 40, 0, 0.04)
+    Tend = run_e(o, c, 600, 2100, 42.0, 10, True, True, 1300, 4.0, 1.3, dead_s=300)   # 25 min
+    run_e(o, c, 2100, 2400, Tend, 0, False, False, 40, 0, 0.04)
+    p = o.phases[0]
+    assert abs(p["heat_kwh"] - 4.0 * 25 / 60) < 0.05            # ca. 1.67 kWh
+    assert abs(p["el_kwh"] - 1.3 * 25 / 60) < 0.05
+    assert abs(p["cop"] - 4.0 / 1.3) < 0.15
+    L = o.learned()
+    assert L["heat_n"] == 1 and L["cop_n"] == 1 and abs(L["cop"] - p["cop"]) < 1e-9
+
+
+def test_tail_energy_booked_at_compressor_stop():
+    o, c = WWObserver(), Counters()
+    run_e(o, c, 0, 300, 42.0, 0, False, True, 1200, 3.0, 1.2)
+    run_e(o, c, 300, 1500, 42.0, 10, True, True, 1300, 4.0, 1.3, dead_s=300)
+    run_e(o, c, 1500, 1560, 46.0, 0, False, True, 1200, 3.0, 1.2)        # 60 s Nachlauf
+    run_e(o, c, 1560, 1700, 46.0, 0, False, False, 40, 0, 0.04)
+    p = o.phases[0]
+    assert p["tail_s"] == 60
+    assert abs(p["heat_kwh"] - 4.0 * 20 / 60) < 0.05
+    assert abs(p["heat_tail_kwh"] - 3.0 * 60 / 3600) < 0.02
+    assert "el_tail_kwh" in p and "cop_tail" not in p
+
+
+def test_missing_counters_leave_fields_empty_but_keep_phase():
+    o, c = WWObserver(), Counters()
+    run_e(o, c, 0, 600, 42.0, 0, False, False, 40, 0, 0.04, missing=True)
+    Tend = run_e(o, c, 600, 2100, 42.0, 10, True, True, 1300, 4.0, 1.3, dead_s=300, missing=True)
+    run_e(o, c, 2100, 2400, Tend, 0, False, False, 40, 0, 0.04, missing=True)
+    p = o.phases[0]
+    assert len(o.phases) == 1 and "heat_kwh" not in p and "cop" not in p
+    assert o.learned()["heat_kwh"] is None and o.learned()["heat_n"] == 0
+
+
+def test_stale_counter_at_boundary_is_ignored():
+    o, c = WWObserver(), Counters()
+    run_e(o, c, 0, 600, 42.0, 0, False, False, 40, 0, 0.04)
+    # Zähler fällt 10 min vor dem Phasenende aus -> Stand bei Pumpe-aus zu alt
+    Tend = run_e(o, c, 600, 1500, 42.0, 10, True, True, 1300, 4.0, 1.3, dead_s=300)
+    Tend = run_e(o, c, 1500, 2100, Tend, 10, True, True, 1300, 4.0, 1.3, missing=True)
+    run_e(o, c, 2100, 2400, Tend, 0, False, False, 40, 0, 0.04, missing=True)
+    assert len(o.phases) == 1 and "heat_kwh" not in o.phases[0]
+
+
+def test_counter_reset_is_not_booked():
+    o, c = WWObserver(), Counters()
+    run_e(o, c, 0, 600, 42.0, 0, False, False, 40, 0, 0.04)
+    Tend = run_e(o, c, 600, 1200, 42.0, 10, True, True, 1300, 4.0, 1.3, dead_s=300)
+    c.heat, c.el = 0.0, 0.0                                              # Zähler zurückgesetzt
+    Tend = run_e(o, c, 1200, 2100, Tend, 10, True, True, 1300, 4.0, 1.3)
+    run_e(o, c, 2100, 2400, Tend, 0, False, False, 40, 0, 0.04)
+    p = o.phases[0]
+    assert "heat_kwh" not in p and "el_kwh" not in p and "cop" not in p
+
+
+def test_energy_fields_survive_history_reload():
+    o, c = WWObserver(), Counters()
+    run_e(o, c, 0, 600, 42.0, 0, False, False, 40, 0, 0.04)
+    Tend = run_e(o, c, 600, 2100, 42.0, 10, True, True, 1300, 4.0, 1.3, dead_s=300)
+    run_e(o, c, 2100, 2400, Tend, 0, False, False, 40, 0, 0.04)
+    o2 = WWObserver(history=o.history())
+    assert o2.phases[0]["heat_kwh"] == o.phases[0]["heat_kwh"] and o2.learned()["cop_n"] == 1

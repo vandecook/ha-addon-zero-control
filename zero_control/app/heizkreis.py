@@ -5,7 +5,6 @@ Keine Energie- oder Leistungsberechnung. Die Wärmemenge pro Lauf berechnet die 
 
 Bedingung „läuft“:
   - Heizkreispumpe läuft                                   – Pflicht
-  - Ventil steht auf Heizen (falls Entität vorhanden)       – „nicht Heizen“ schließt aus
   - nicht im Abtauen (falls Entität vorhanden)
 Abschalten erst, wenn die Bedingung mindestens off_debounce_s lang fehlt.
 """
@@ -24,11 +23,11 @@ class HeizkreisStatus:
         self.reason = "startet"
         self._off_since = None      # Beginn einer Phase ohne erfüllte Bedingung
 
-    def update(self, ts, pump, valve_heat=None, defrost=None):
+    def update(self, ts, pump, defrost=None):
         """Ein Messtakt. pump=None (unbekannt) lässt den Zustand unverändert."""
         if pump is None:
             return self.running
-        ok, why = self._condition(bool(pump), valve_heat, defrost)
+        ok, why = self._condition(bool(pump), defrost)
         if ok:
             self.running, self.reason, self._off_since = True, "läuft", None
         elif self.running:
@@ -42,13 +41,11 @@ class HeizkreisStatus:
             self.reason = why
         return self.running
 
-    def _condition(self, pump, valve_heat, defrost):
+    def _condition(self, pump, defrost):
         if defrost:
             return False, "Abtauen"
         if not pump:
             return False, "Pumpe aus"
-        if valve_heat is False:
-            return False, "Ventil nicht auf Heizen"
         return True, "läuft"
 
     def snapshot(self, ts):
