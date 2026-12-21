@@ -104,6 +104,12 @@ def test_ww_warning_settings_validated():
         main.validate(dict(main.DEFAULTS, ww_warn_enabled="ja"))
 
 
+def test_negative_target_feed_in_allowed():
+    assert main.validate(dict(main.DEFAULTS, target_feed_in_w=-50))["target_feed_in_w"] == -50
+    with pytest.raises(ValueError):
+        main.validate(dict(main.DEFAULTS, target_feed_in_w=-1500))
+
+
 def test_ww_announced_only_for_fresh_estimate_within_lead(monkeypatch):
     o = dict(main.DEFAULTS)
     st = {}

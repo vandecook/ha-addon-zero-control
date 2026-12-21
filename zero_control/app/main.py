@@ -100,7 +100,7 @@ DEFAULTS = {
     "hk_entity_defrost": "binary_sensor.erdgeschoss_technikraum_lwz303_abtauen",
     "hk_entity_last_run": "",    # Sensor „Wärme letzter Lauf“ der Integration (Attribut runs), optional
 }
-NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w": (0, 1000), "target_feed_in_w": (0, 5000),
+NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w": (0, 1000), "target_feed_in_w": (-1000, 5000),
               "inverter_min_w": (0, 5000), "inverter_max_w": (0, 5000),
               "ramp_up_w_per_step": (10, 1000), "ramp_up_delay_s": (0, 600),
               "ww_interval_s": (1, 60), "hk_interval_s": (1, 60),

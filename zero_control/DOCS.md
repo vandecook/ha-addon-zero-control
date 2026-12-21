@@ -10,10 +10,17 @@ zusätzlich einen Warmwasser-Schätzer. Konfiguration über die Weboberfläche (
 2. Diese URL hinzufügen: `https://github.com/vandecook/ha-addon-zero-control`
 3. **Nulleinspeisung Plus** installieren und starten.
 
+## Ziel-Einspeisung
+
+Unter **Netz-Limit & Regelung**: 0 = Nulleinspeisung, positiv = so viel Einspeisung, negativ =
+so viel Bezug als Reserve (z. B. −50 W), damit Lastsprünge nach unten seltener ins Netz
+einspeisen. Bereich −1000 … Netz-Limit minus Sicherheitsbereich. Der Wert kostet etwa diese
+Leistung an Eigenverbrauch der PV, solange die Sonne mehr liefern könnte.
+
 ## Live-Diagramm der Regelung
 
 Unter **Live-Status → Verlauf der Regelung** (10, 30 oder 60 min, alle 5 s aktualisiert):
-Einspeisung netto (negativ = Bezug), WR gesamt (geregelt + ungeregelt), WR-Limit, Hauslast und
+Netzleistung aus dem Saldo (über 0 orange = Einspeisung, unter 0 rot = Bezug), WR gesamt (geregelt + ungeregelt), WR-Limit, Hauslast und
 WP-Leistung, dazu Netzgrenze und Ziel. Lila hinterlegt = WP-Vorwarnung aktiv, rote Striche =
 Notbremse, grau = Fail-safe (AMIS-Messwert fehlt). Mit der Maus zeigt die Zeile darunter die Werte
 des Regeltakts. Der Verlauf liegt nur im Speicher (höchstens 60 min) und ist nach einem Neustart
