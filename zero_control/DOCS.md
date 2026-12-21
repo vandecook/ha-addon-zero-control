@@ -24,6 +24,22 @@ Phasengrenzen ab (Pumpe an, Pumpe aus, Verdichter-Stopp) und speichert je Phase
 - Kein Einfluss auf Schätzung oder Regelung (nur Statistik). Leere Felder = aus.
 - Der COP enthält alles, was der Stromzähler misst (bei der LWZ inkl. Lüftung).
 
+## Vorwarnung Warmwasser-Ende
+
+Unter **Netz-Limit & Regelung → Vorwarnung Warmwasser-Ende**. Erwartet der Warmwasser-Schätzer
+den Verdichter-Stopp innerhalb von *Ankündigung ab Restzeit* (Standard 60 s), senkt die Regelung
+sofort ab, ohne auf den nächsten Lastsprung zu warten:
+
+- neues Limit = normales Ziel − *Senkung um Anteil* × (aktuelle WP-Leistung E10 − *Restleistung*)
+- Standard 75 %: das Limit sinkt um drei Viertel der WP-Leistung; 100 % = Nulleinspeisung schon
+  vor dem Stopp, 0 % = keine Senkung (nur Anheben gesperrt).
+- Bis die WP aus ist, wird nicht angehoben; spätestens nach *Absenkung längstens* (120 s) gilt wieder
+  die normale Regelung.
+- Wirkt nur bei aktiver Warmwasser-Beobachtung und frischer Schätzung.
+
+Simulation über 91 Tage (Sept.–Dez. 2026): Die Vorwarnung muss mindestens etwa 15 s vor dem Stopp
+kommen (WR-Totzeit ~10 s); 50–100 % Senkung wirken praktisch gleich.
+
 ## Entwicklung
 
 ```

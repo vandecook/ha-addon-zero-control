@@ -79,6 +79,16 @@
     <label>Anstiegs-Verzögerung (s)<input type="number" id="ramp_up_delay_s"></label>
   </div>
   <p><small>Geregelt wird auf die Ziel-Einspeisung (nie höher als Grenze − Sicherheitsbereich). Bei Überschreitung der harten Grenze greift sofort die Notbremse. Absenken erfolgt sofort, Anheben gedämpft.</small></p>
+  <h3>Vorwarnung Warmwasser-Ende</h3>
+  <div class="grid">
+    <label>Vorwarnung
+      <select id="ww_warn_enabled"><option value="true">aktiv (Schätzer senkt vor dem WP-Stopp ab)</option><option value="false">aus</option></select></label>
+    <label>Senkung um Anteil der WP-Leistung (%)<input type="number" id="ww_reduce_pct" min="0" max="100"></label>
+    <label>Ankündigung ab Restzeit (s)<input type="number" id="ww_warn_lead_s"></label>
+    <label>Absenkung längstens (s)<input type="number" id="ww_warn_max_s"></label>
+    <label>WP-Restleistung nach Stopp (W)<input type="number" id="ww_warn_rest_w"></label>
+  </div>
+  <p><small>Erwartet der Warmwasser-Schätzer den Verdichter-Stopp innerhalb der Restzeit, senkt die Regelung sofort um den eingestellten Anteil der aktuellen WP-Leistung (E10, abzüglich Restleistung) und hebt nicht an, bis die WP aus ist oder die Höchstdauer abläuft. 75 % = Limit sinkt um drei Viertel der WP-Leistung, 100 % = Nulleinspeisung schon vor dem Stopp, 0 % = keine Senkung. Simulation: mindestens 15 s Vorlauf nötig. Wirkt nur, wenn die Warmwasser-Beobachtung aktiv ist.</small></p>
 </section>
 
 <section>
@@ -98,7 +108,7 @@
 </section>
 
 <section id="wwsec">
-  <h2>Warmwasser-Aufbereitung <small>(Beobachtung &amp; Schätzung, ohne Eingriff)</small></h2>
+  <h2>Warmwasser-Aufbereitung <small>(Beobachtung &amp; Schätzung, liefert die Vorwarnung)</small></h2>
   <div class="state" id="ww_state">–</div>
   <div class="kv" id="ww_kv"></div>
   <div class="bar" id="ww_bar"></div><div class="scale" id="ww_scale"></div>
@@ -161,7 +171,7 @@
 <script>
 // Relative Pfade, damit es hinter dem Ingress-Präfix funktioniert.
 const LISTS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states", "ww_entities_power"];
-const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","ww_interval_s", "hk_interval_s"];
+const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","ww_interval_s", "hk_interval_s","ww_reduce_pct","ww_warn_lead_s","ww_warn_max_s","ww_warn_rest_w"];
 const TEXTS = ["mqtt_topic","limit_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_defrost","hk_entity_last_run","ww_entity_heat","ww_entity_el"];
 let lists = {}, names = {};
 
@@ -190,6 +200,7 @@ async function load() {
   $("ww_publish").value = String(c.ww_publish);
   $("hk_enabled").value = String(c.hk_enabled);
   $("hk_publish").value = String(c.hk_publish);
+  $("ww_warn_enabled").value = String(c.ww_warn_enabled);
   NUMS.concat(TEXTS).forEach(k => $(k).value = c[k]);
   LISTS.forEach(k => { lists[k] = c[k].slice(); renderList(k); });
 }
@@ -198,7 +209,8 @@ async function save(ev) {
   ev.preventDefault();
   LISTS.forEach(add.bind(null)); // offene Eingaben übernehmen
   const body = { dry_run: $("dry_run").value === "true", ww_enabled: $("ww_enabled").value === "true", ww_publish: $("ww_publish").value === "true",
-                 hk_enabled: $("hk_enabled").value === "true", hk_publish: $("hk_publish").value === "true" };
+                 hk_enabled: $("hk_enabled").value === "true", hk_publish: $("hk_publish").value === "true",
+                 ww_warn_enabled: $("ww_warn_enabled").value === "true" };
   NUMS.forEach(k => body[k] = Number($(k).value));
   TEXTS.forEach(k => body[k] = $(k).value.trim());
   LISTS.forEach(k => body[k] = lists[k]);
@@ -224,7 +236,8 @@ async function refresh() {
     $("st_wrl").textContent = f(s.limit_w);
     $("live").innerHTML = [
       ["Einspeisung (netto)", f(s.net_out_w)], ["Hauslast", f(s.house_load_w)],
-      ["Ziel-Einspeisung", f(s.ceiling_w)]].map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join("");
+      ["Ziel-Einspeisung", f(s.ceiling_w)],
+      ["WP-Vorwarnung", s.ww_announced_drop_w ? "−" + f(s.ww_cut_w) + " von " + f(s.ww_announced_drop_w) : "–"]].map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join("");
     $("reason").textContent = (s.msg || "") + (s.ts ? " · " + new Date(s.ts * 1000).toLocaleTimeString() : "");
     $("observed").innerHTML = Object.entries(s.observed || {}).map(([k, v]) =>
       `<span class="chip" style="padding-right:10px" title="${esc(k)}">${esc(names[k] || k)}: <b>${esc(v ?? "n/a")}</b></span>`).join("");

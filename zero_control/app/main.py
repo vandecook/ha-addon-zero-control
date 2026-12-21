@@ -84,6 +84,12 @@ DEFAULTS = {
     # Energiezähler je WW-Phase, z. B. aus heat-pump-performance (optional, leer = aus)
     "ww_entity_heat": "sensor.wp_lwz303_hp_calc_thermal_energy",
     "ww_entity_el": "sensor.wp_lwz303_hp_electrical_energy",
+    # Vorwarnung: meldet der WW-Schätzer das Verdichter-Ende, senkt die Regelung vorher ab
+    "ww_warn_enabled": True,
+    "ww_reduce_pct": 75,         # Senkung um diesen Anteil der aktuellen WP-Leistung (E10)
+    "ww_warn_lead_s": 60,        # ab dieser Restzeit (Prognose Verdichter-Stopp) gilt die Abschaltung als angekündigt
+    "ww_warn_max_s": 120,        # längstens so lange absenken, falls die WP doch weiterläuft
+    "ww_warn_rest_w": 75,        # WP-Leistung nach dem Abschalten (Standby), wird nicht abgezogen
     # Fußbodenheizung: nur Statusgeber läuft / läuft nicht (keine Energieberechnung)
     "hk_enabled": True,
     "hk_interval_s": 5,
@@ -95,7 +101,9 @@ DEFAULTS = {
 NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w": (0, 1000), "target_feed_in_w": (0, 5000),
               "inverter_min_w": (0, 5000), "inverter_max_w": (0, 5000),
               "ramp_up_w_per_step": (10, 1000), "ramp_up_delay_s": (0, 600),
-              "ww_interval_s": (1, 60), "hk_interval_s": (1, 60)}
+              "ww_interval_s": (1, 60), "hk_interval_s": (1, 60),
+              "ww_reduce_pct": (0, 100), "ww_warn_lead_s": (10, 600), "ww_warn_max_s": (10, 1800),
+              "ww_warn_rest_w": (0, 1000)}
 ENTITY_KEYS = ["sensor_grid_out", "sensor_grid_in", "limit_entity", "ww_entity_temp", "ww_entity_soll",
                "ww_entity_pump", "ww_entity_comp"]
 HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_defrost", "hk_entity_last_run"]   # optional, leer erlaubt
@@ -128,7 +136,7 @@ def validate(new: dict) -> dict:
         if k not in new:
             raise ValueError(f"Feld fehlt: {k}")
         v = new[k]
-        if k in ("dry_run", "ww_enabled", "ww_publish", "hk_enabled", "hk_publish"):
+        if k in ("dry_run", "ww_enabled", "ww_publish", "hk_enabled", "hk_publish", "ww_warn_enabled"):
             if not isinstance(v, bool):
                 raise ValueError(f"{k} muss ein Schalter sein")
         elif k in NUM_RANGES:
@@ -217,13 +225,33 @@ def list_entities() -> list:
 
 
 # ---------- Regelschleife ----------
+def ww_announced(o: dict, now: float, state: dict) -> bool:
+    """True, wenn der WW-Schätzer das Verdichter-Ende innerhalb von ww_warn_lead_s erwartet.
+
+    Nur frische Schätzungen zählen; nach ww_warn_max_s ohne Abschaltung wird die Ankündigung
+    ignoriert, bis der Schätzer sie zurücknimmt (state merkt sich den Beginn)."""
+    if not (o["ww_warn_enabled"] and o["ww_enabled"]):
+        state["since"] = None
+        return False
+    with lock:
+        ts, run, rem = ww_status.get("ts"), ww_status.get("est_running"), ww_status.get("est_remaining_min")
+    fresh = ts is not None and now - ts <= 3 * o["ww_interval_s"] + 10
+    active = bool(fresh and run and rem is not None and rem * 60 <= o["ww_warn_lead_s"])
+    if not active:
+        state["since"] = None
+        return False
+    if state.get("since") is None:
+        state["since"] = now
+    return now - state["since"] <= o["ww_warn_max_s"]
+
+
 def control_loop() -> None:
-    prev, last_change = None, 0.0
+    prev, last_change, warn_state = None, 0.0, {}
     while True:
         o = load_config()
         cfg = Config(o["grid_limit_w"], o["safety_margin_w"], o["target_feed_in_w"],
                      o["inverter_min_w"], o["inverter_max_w"],
-                     o["ramp_up_w_per_step"], o["ramp_up_delay_s"])
+                     o["ramp_up_w_per_step"], o["ramp_up_delay_s"], o["ww_reduce_pct"])
         if prev is None:
             prev = float(cfg.inverter_min_w)  # konservativ starten
         grid_out, grid_in = get_w(o["sensor_grid_out"]), get_w(o["sensor_grid_in"])
@@ -244,7 +272,12 @@ def control_loop() -> None:
             continue
         observed = {e: get_w(e) for e in o["sensors_observed_loads"]}
         observed.update({e: get_state(e) for e in o["sensors_observed_states"]})
-        d = decide(Measurements(grid_out, grid_in, inv, unc, observed), cfg, prev,
+        drop = 0.0
+        if ww_announced(o, time.time(), warn_state):
+            ps = [get_w(e) for e in o["ww_entities_power"]]
+            wp = sum(p for p in ps if p is not None)
+            drop = max(wp - o["ww_warn_rest_w"], 0.0)
+        d = decide(Measurements(grid_out, grid_in, inv, unc, observed, drop), cfg, prev,
                    time.time() - last_change)
         new = int(round(d.limit_w))
         msg = d.reason
@@ -262,11 +295,12 @@ def control_loop() -> None:
                           grid_out_w=grid_out, grid_in_w=grid_in, inverter_w=inv + unc,
                           inverter_ac_w=inv, inverter_unc_w=unc,
                           house_load_w=d.house_load_w, net_out_w=d.net_out_w,
-                          ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed)
+                          ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed,
+                          ww_announced_drop_w=drop, ww_cut_w=round(drop * cfg.ww_reduce_pct / 100))
         time.sleep(o["interval_s"])
 
 
-# ---------- Warmwasser-Beobachtung (Stufe 1: nur lesend, beeinflusst die Regelung nicht) ----------
+# ---------- Warmwasser-Beobachtung (liefert die Vorwarnung; Fehler hier beeinflussen die Regelung nicht) ----------
 def _bin(entity_id: str):
     st = get_state(entity_id)
     return True if st == "on" else False if st == "off" else None
