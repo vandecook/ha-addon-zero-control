@@ -39,6 +39,7 @@
   svg.chart { width:100%; height:auto; display:block; }
   svg.chart text { fill:currentColor; font-size:11px; }
   .legend { font-size:11px; opacity:.8; display:flex; flex-wrap:wrap; gap:4px 14px; margin:2px 0 6px; }
+  #rg_rng button.on { background:var(--ac); color:#fff; border-color:var(--ac); }
   .legend i { display:inline-block; width:16px; height:0; border-top:2px solid; vertical-align:middle; margin-right:4px; }
 </style>
 </head>
@@ -58,6 +59,11 @@
   <div class="kv" id="live" style="margin-top:8px"></div>
   <p><small id="reason"></small></p>
   <div id="observed"></div>
+  <div class="chead">Verlauf der Regelung
+    <span id="rg_rng"><button type="button" data-m="10">10 min</button> <button type="button" data-m="30">30 min</button> <button type="button" data-m="60">60 min</button></span></div>
+  <svg class="chart" id="rg_ch" viewBox="0 0 860 260" onmousemove="rgHover(event)" onmouseleave="rgHover(null)"></svg>
+  <div class="legend" id="rg_lg"></div>
+  <div><small id="rg_tip">&nbsp;</small></div>
 </section>
 
 <form id="f" onsubmit="return save(event)">
@@ -310,7 +316,7 @@ async function refreshWW() {
       `<td title="${p.el_kwh == null ? "" : "Strom: " + p.el_kwh.toFixed(2) + " kWh"}">${p.cop == null ? "–" : p.cop.toFixed(2)}</td>` +
       `<td>${p.pred_err_s && p.pred_err_s["60"] != null ? p.pred_err_s["60"] + " s" : "–"}</td>` +
       `<td>${warnTxt(p)}</td></tr>`).join("");
-    $("ww_tbl").innerHTML = "<tr><th>Start</th><th>Dauer</th><th>Temperatur</th><th>Rate</th><th>Leistung</th><th>Typ</th><th>Nachlauf</th><th>Wärme</th><th>COP</th><th>Fehler 1 min vorher</th><th title="Auslöser der WR-Absenkung relativ zum Leistungsabfall der WP">Absenkung</th></tr>" + rows;
+    $("ww_tbl").innerHTML = "<tr><th>Start</th><th>Dauer</th><th>Temperatur</th><th>Rate</th><th>Leistung</th><th>Typ</th><th>Nachlauf</th><th>Wärme</th><th>COP</th><th>Fehler 1 min vorher</th><th title='Auslöser der WR-Absenkung relativ zum Leistungsabfall der WP'>Absenkung</th></tr>" + rows;
     try { await wwCharts(w); } catch (e) { $("ww_chead").textContent = "Diagramm-Fehler: " + e.message; }
   } catch (e) { $("ww_state").textContent = "Warmwasser-Status nicht erreichbar"; wwRun = null; updWP(); }
 }
@@ -321,6 +327,76 @@ function warnTxt(p) {
   const v = p.warn_lead_s;
   if (v == null) return `<span style="color:#e53935">keine</span>`;
   return v > 0 ? `<span style="color:#43a047">${v} s vorher</span>` : `<span style="color:#e53935">${-v} s danach</span>`;
+}
+
+// ---------- Live-Diagramm der Regelung ----------
+let rgMin = 30, rgData = null, rgGeo = null;
+document.querySelectorAll("#rg_rng button").forEach(b => b.onclick = () => { rgMin = Number(b.dataset.m); refreshRG(); });
+async function refreshRG() {
+  document.querySelectorAll("#rg_rng button").forEach(b => b.classList.toggle("on", Number(b.dataset.m) === rgMin));
+  try { rgData = await fetch("api/history?min=" + rgMin).then(r => r.json()); drawRG(); }
+  catch (e) { $("rg_ch").innerHTML = `<text x="430" y="130" text-anchor="middle" style="opacity:.6">Verlauf nicht erreichbar</text>`; }
+}
+function drawRG() {
+  const h = rgData, svg = $("rg_ch");
+  if (!h || !h.pts || h.pts.length < 2) { svg.innerHTML = `<text x="430" y="130" text-anchor="middle" style="opacity:.6">noch kein Verlauf – er füllt sich mit jedem Regeltakt (nach Neustart leer)</text>`; $("rg_lg").innerHTML = ""; return; }
+  const P = h.pts, W = 860, H = 260, L = 50, R = 12, T = 8, B = 22;
+  const t1 = h.now, t0 = t1 - h.min * 60, x = t => L + (t - t0) / (t1 - t0) * (W - L - R);
+  const tot = p => p[3] == null ? null : p[3] + (p[4] || 0);
+  const vals = [h.grid_limit_w, h.ceiling_w, 0];
+  P.forEach(p => vals.push(p[1], p[2], tot(p), p[5], p[6]));
+  const v = vals.filter(q => q != null);
+  let lo = Math.min(...v), hi = Math.max(...v);
+  lo = Math.floor(lo / 250) * 250; hi = Math.ceil((hi + 50) / 250) * 250;
+  const y = w => T + (hi - w) / (hi - lo) * (H - T - B);
+  const gap = Math.max(15, 3 * median(P.slice(1).map((p, i) => p[0] - P[i][0])));
+  const line = (k, col, w, dash, step) => {
+    let d = "", prev = null;
+    for (const p of P) {
+      const val = typeof k === "function" ? k(p) : p[k];
+      if (val == null) { prev = null; continue; }
+      const X = x(p[0]).toFixed(1), Y = y(val).toFixed(1);
+      if (prev && p[0] - prev[0] <= gap) d += (step ? `H${X}V${Y}` : `L${X},${Y}`); else d += `M${X},${Y}`;
+      prev = p;
+    }
+    return `<path d="${d}" fill="none" stroke="${col}" stroke-width="${w}"${dash ? ` stroke-dasharray="${dash}"` : ""}/>`;
+  };
+  let g = "";
+  const st = h.min > 30 ? 600 : h.min > 10 ? 300 : 120;
+  for (let t = Math.ceil(t0 / st) * st; t <= t1; t += st)
+    g += `<line x1="${x(t)}" x2="${x(t)}" y1="${T}" y2="${H - B}" stroke="#8883"/><text x="${x(t)}" y="${H - B + 14}" text-anchor="middle">${new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</text>`;
+  const ys = (hi - lo) > 1500 ? 500 : 250;
+  for (let w = lo; w <= hi; w += ys) g += `<line x1="${L}" x2="${W - R}" y1="${y(w)}" y2="${y(w)}" stroke="#8883"${w === 0 ? ' stroke-width="1.5" stroke-opacity="1"' : ""}/><text x="${L - 4}" y="${y(w) + 4}" text-anchor="end">${w} W</text>`;
+  // Bänder: Vorwarnung (lila), Fail-safe (grau); Notbremse als rote Striche
+  P.forEach((p, i) => {
+    const nx = i + 1 < P.length && P[i + 1][0] - p[0] <= gap ? P[i + 1][0] : p[0] + 5;
+    if (p[7] & 1) g += `<rect x="${x(p[0])}" y="${T}" width="${Math.max(x(nx) - x(p[0]), 1)}" height="${H - T - B}" fill="#8e24aa" opacity=".15"/>`;
+    if (p[7] & 4) g += `<rect x="${x(p[0])}" y="${T}" width="${Math.max(x(nx) - x(p[0]), 1)}" height="${H - T - B}" fill="#888" opacity=".25"/>`;
+    if (p[7] & 2) g += `<line x1="${x(p[0])}" x2="${x(p[0])}" y1="${T}" y2="${H - B}" stroke="#e53935" stroke-width="1.5"/>`;
+  });
+  g += `<line x1="${L}" x2="${W - R}" y1="${y(h.grid_limit_w)}" y2="${y(h.grid_limit_w)}" stroke="#e53935" stroke-dasharray="6 3"/><text x="${W - R - 4}" y="${y(h.grid_limit_w) - 3}" text-anchor="end" style="fill:#e53935">Netzgrenze ${h.grid_limit_w} W</text>`;
+  g += `<line x1="${L}" x2="${W - R}" y1="${y(h.ceiling_w)}" y2="${y(h.ceiling_w)}" stroke="#43a047" stroke-dasharray="3 3"/><text x="${L + 4}" y="${y(h.ceiling_w) - 3}" style="fill:#43a047">Ziel ${h.ceiling_w} W</text>`;
+  g += line(6, "#8e24aa", 1.2, "2 2") + line(5, "#9e9e9e", 1.5) + line(tot, "#03a9f4", 2) + line(2, "#03a9f4", 1.5, "6 3", true) + line(1, "#fb8c00", 2.2);
+  rgGeo = { x, t0, t1, L, R, W, P, gap };
+  svg.innerHTML = g + `<line id="rg_cur" y1="${T}" y2="${H - B}" stroke="currentColor" stroke-opacity=".5" style="display:none"/>`;
+  $("rg_lg").innerHTML = [["#fb8c00", "", "Einspeisung netto (− = Bezug)"], ["#03a9f4", "", "WR gesamt"], ["#03a9f4", "dashed", "WR-Limit"],
+    ["#9e9e9e", "", "Hauslast"], ["#8e24aa", "dotted", "Wärmepumpe"]].map(([c, s, t]) => `<span><i style="border-color:${c}${s ? ";border-top-style:" + s : ""}"></i>${t}</span>`).join("") +
+    `<span><i style="border-top:8px solid #8e24aa;opacity:.3"></i>WP-Vorwarnung aktiv</span><span><i style="border-color:#e53935;width:2px;height:10px;border-top:0;border-left:2px solid #e53935"></i>Notbremse</span><span><i style="border-top:8px solid #888;opacity:.4"></i>Fail-safe</span>`;
+}
+function median(a) { if (!a.length) return 5; const s = [...a].sort((p, q) => p - q); return s[Math.floor(s.length / 2)]; }
+function rgHover(ev) {
+  const cur = $("rg_cur"), g = rgGeo;
+  if (!ev || !g || !cur) { if (cur) cur.style.display = "none"; $("rg_tip").innerHTML = "&nbsp;"; return; }
+  const svg = $("rg_ch"), r = svg.getBoundingClientRect(), X = (ev.clientX - r.left) / r.width * g.W;
+  if (X < g.L || X > g.W - g.R) return rgHover(null);
+  const t = g.t0 + (X - g.L) / (g.W - g.L - g.R) * (g.t1 - g.t0);
+  let best = null; for (const p of g.P) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+  if (!best || Math.abs(best[0] - t) > g.gap) return rgHover(null);
+  cur.setAttribute("x1", g.x(best[0])); cur.setAttribute("x2", g.x(best[0])); cur.style.display = "";
+  const f = v => v == null ? "–" : v + " W", fl = best[7];
+  $("rg_tip").textContent = new Date(best[0] * 1000).toLocaleTimeString() + " · Einspeisung " + f(best[1]) + " · Limit " + f(best[2]) +
+    " · WR " + f(best[3] == null ? null : best[3] + (best[4] || 0)) + " (geregelt " + f(best[3]) + ") · Hauslast " + f(best[5]) + " · WP " + f(best[6]) +
+    (fl & 1 ? " · Vorwarnung" : "") + (fl & 2 ? " · NOTBREMSE" : "") + (fl & 4 ? " · Fail-safe" : "");
 }
 
 // ---------- Warmwasser-Diagramme ----------
@@ -450,7 +526,8 @@ async function refreshHK() {
   } catch (e) { $("hk_state").textContent = "Heizkreis-Status nicht erreichbar"; hkRun = null; updWP(); }
 }
 
-load().then(() => { refresh(); refreshWW(); refreshHK(); });
+load().then(() => { refresh(); refreshRG(); refreshWW(); refreshHK(); });
+setInterval(refreshRG, 5000);
 setInterval(refreshHK, 3000); 
 setInterval(refresh, 3000);
 setInterval(refreshWW, 3000);

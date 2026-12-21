@@ -151,3 +151,19 @@ def test_ww_phase_endpoint():
     assert main.ww_phase("/api/ww_phase?start=7")[0] == 404
     assert main.ww_phase("/api/ww_phase")[0] == 400
     main.ww_obs["obs"] = None
+
+
+def test_history_keeps_last_hour_and_filters_by_minutes(monkeypatch):
+    monkeypatch.setattr(main, "reg_hist", main.deque(maxlen=4000))
+    monkeypatch.setitem(main.ww_status, "power_w", 1300.4)
+    for t in range(0, 4000, 5):
+        main.record_hist(float(t), 10.2, 900, 850, 200, 1040.6, main.HIST_FLAG_WARN if t == 3995 else 0)
+    assert main.reg_hist[0][0] >= 4000 - 5 - main.HIST_S
+    assert main.reg_hist[-1] == [3995.0, 10, 900, 850, 200, 1041, 1300, main.HIST_FLAG_WARN]
+    monkeypatch.setattr(main.time, "time", lambda: 4000.0)
+    code, h = main.history("/api/history?min=10")
+    assert code == 200 and len(h["pts"]) == 120 and h["grid_limit_w"] == main.DEFAULTS["grid_limit_w"]
+    assert h["ceiling_w"] == min(main.DEFAULTS["target_feed_in_w"],
+                                 main.DEFAULTS["grid_limit_w"] - main.DEFAULTS["safety_margin_w"])
+    assert main.history("/api/history?min=abc")[0] == 400
+    assert main.history("/api/history?min=999")[1]["min"] == 60
