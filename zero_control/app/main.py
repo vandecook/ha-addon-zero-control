@@ -323,7 +323,7 @@ def control_loop() -> None:
             prev, last_change = float(cfg.inverter_min_w), time.time()
             with lock:
                 status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=prev)
-                status.update(inverter_online=online)
+                status.update(inverter_online=online, inverter_online_checked=bool(o["inverter_online_entity"]))
                 record_hist(time.time(), None, prev, inv, unc, None,
                             HIST_FLAG_FAILSAFE | (0 if online else HIST_FLAG_OFFLINE))
             time.sleep(o["interval_s"])
@@ -360,7 +360,7 @@ def control_loop() -> None:
                           house_load_w=d.house_load_w, net_out_w=d.net_out_w,
                           ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed,
                           ww_announced_drop_w=drop, ww_cut_w=round(drop * cfg.ww_reduce_pct / 100),
-                          inverter_online=online)
+                          inverter_online=online, inverter_online_checked=bool(o["inverter_online_entity"]))
             flags = ((HIST_FLAG_WARN if drop > 0 else 0) | (HIST_FLAG_BRAKE if d.reason.startswith("NOTBREMSE") else 0)
                      | (0 if online else HIST_FLAG_OFFLINE))
             record_hist(time.time(), d.net_out_w, prev, inv, unc, d.house_load_w, flags)

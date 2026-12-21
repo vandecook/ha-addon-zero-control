@@ -52,6 +52,7 @@
   <h2>Live-Status</h2>
   <div class="kv">
     <div>Wärmepumpe<b id="st_wp">–</b><small id="st_wp_sub"></small></div>
+    <div>WR erreichbar<b id="st_wro">–</b><small id="st_wro_sub"></small></div>
     <div>WR geregelt<b id="st_wr">–</b></div>
     <div>WR ungeregelt<b id="st_wru">–</b></div>
     <div>WR-Limit (Soll)<b id="st_wrl">–</b></div>
@@ -251,7 +252,11 @@ async function refresh() {
     b.className = "banner " + (s.dry_run ? "dry" : "live");
     b.textContent = s.dry_run ? "Dry-Run: es wird nichts am Wechselrichter geändert" : "LIVE: WR-Limit wird gesetzt";
     const f = (v, u="W") => v == null ? "–" : Math.round(v) + " " + u;
-    $("st_wr").textContent = s.inverter_online === false ? "offline" : f(s.inverter_ac_w);
+    $("st_wr").textContent = f(s.inverter_ac_w);
+    const wro = $("st_wro");
+    wro.textContent = s.inverter_online == null ? "–" : !s.inverter_online_checked ? "nicht geprüft" : s.inverter_online ? "ja" : "nein";
+    wro.style.color = s.inverter_online_checked ? (s.inverter_online ? "#43a047" : "#e53935") : "";
+    $("st_wro_sub").textContent = !s.inverter_online_checked ? "keine Online-Entität" : s.inverter_online ? "Limit wird gesendet" : "Limit wird nicht gesendet";
     $("st_wru").textContent = f(s.inverter_unc_w);
     $("st_wrl").textContent = f(s.limit_w);
     $("live").innerHTML = [

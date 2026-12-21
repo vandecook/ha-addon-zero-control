@@ -18,6 +18,7 @@ das Limit nur, wenn sie „on“ ist; „off“, „unavailable“ oder unbekann
 „nicht gesendet (WR offline)“, im Diagramm blaugrau hinterlegt). Kommt der WR wieder online, wird
 das aktuelle Limit sofort neu gesendet, auch ohne Änderung, weil `limit_nonpersistent_absolute`
 beim Abschalten auf den persistenten Wert zurückfällt. Leer = wie bisher immer senden.
+Die Kachel **WR erreichbar** im Live-Status zeigt „ja“ (grün), „nein“ (rot) oder „nicht geprüft“.
 
 ## Ziel-Einspeisung
 
