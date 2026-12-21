@@ -159,10 +159,11 @@ def validate(new: dict) -> dict:
                 raise ValueError("mqtt_topic ungültig")
         elif k in OPT_ENTITY_KEYS:
             if not isinstance(v, str) or (v and not ENTITY_RE.match(v)):
-                raise ValueError(f"{k}: ungültige Entity-ID (leer = nicht vorhanden)")
+                raise ValueError(f"{k}: ungültige Entity-ID {v!r} – erwartet z. B. binary_sensor.name "
+                                 "(Kleinbuchstaben, Ziffern, _; leer = nicht vorhanden)")
         elif k in ENTITY_KEYS:
             if not isinstance(v, str) or not ENTITY_RE.match(v):
-                raise ValueError(f"{k}: ungültige Entity-ID")
+                raise ValueError(f"{k}: ungültige Entity-ID {v!r}")
         elif k in LIST_KEYS:
             if not isinstance(v, list) or not all(isinstance(e, str) and ENTITY_RE.match(e) for e in v):
                 raise ValueError(f"{k}: ungültige Entity-ID in Liste")
