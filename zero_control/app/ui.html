@@ -348,7 +348,15 @@ function drawWW(cv, live, lead, tail) {
   const end = cv.end, compStop = live ? cv.comp_stop : (end != null && tail != null ? end + tail : null);
   let warn = null;
   if (live) warn = cv.comp_stop != null ? cv.comp_stop - lead : null;
-  else { const hit = (cv.pred || []).find(q => q[2] - q[0] <= lead); warn = hit ? hit[0] : null; }
+  else {
+    const pr = cv.pred || [], hit = pr.find(q => q[2] - q[0] <= lead);
+    if (hit) warn = hit[0];
+    else if (end != null && pr.length) {
+      // Vorwarnung erst im Nachlauf: Regler rechnet dann mit Pumpe aus + Nachlauf-Prognose (wie zuletzt prognostiziert)
+      const tailEst = pr[pr.length - 1][2] - pr[pr.length - 1][1];
+      warn = Math.max(end, end + tailEst - lead);
+    }
+  }
   const tLast = cv.T[cv.T.length - 1][0];
   let xmax = Math.max(tLast, cv.now || 0, cv.pump_off || 0, compStop || 0, end || 0) + 60;
   xmax = Math.ceil(xmax / 300) * 300;
