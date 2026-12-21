@@ -28,8 +28,13 @@ class Measurements:
 class Decision:
     limit_w: float
     house_load_w: float
-    net_out_w: float
+    net_out_w: float                 # intern: Einspeisung positiv (Out − In)
     reason: str
+
+    @property
+    def grid_w(self) -> float:
+        """Netz-Saldo für Anzeige und Log: Bezug positiv, Einspeisung negativ (In − Out)."""
+        return -self.net_out_w
 
 
 def house_load(m: Measurements) -> float:
