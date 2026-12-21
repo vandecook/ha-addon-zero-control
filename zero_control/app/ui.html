@@ -95,7 +95,7 @@
     <label>Absenkung längstens (s)<input type="number" id="ww_warn_max_s"></label>
     <label>WP-Restleistung nach Stopp (W)<input type="number" id="ww_warn_rest_w"></label>
   </div>
-  <p><small>Erwartet der Warmwasser-Schätzer den Verdichter-Stopp innerhalb der Restzeit, senkt die Regelung sofort um den eingestellten Anteil der aktuellen WP-Leistung (E10, abzüglich Restleistung) und hebt nicht an, bis die WP aus ist oder die Höchstdauer abläuft. 75 % = Limit sinkt um drei Viertel der WP-Leistung, 100 % = Nulleinspeisung schon vor dem Stopp, 0 % = keine Senkung. Simulation: mindestens 15 s Vorlauf nötig. Wirkt nur, wenn die Warmwasser-Beobachtung aktiv ist.</small></p>
+  <p><small>Erwartet der Warmwasser-Schätzer den Verdichter-Stopp innerhalb der Restzeit, senkt die Regelung sofort um den eingestellten Anteil der aktuellen WP-Leistung (E10, abzüglich Restleistung) und hebt nicht an, bis die WP aus ist oder die Höchstdauer abläuft. 75 % = Limit sinkt um drei Viertel der WP-Leistung, 100 % = Nulleinspeisung schon vor dem Stopp, 0 % = keine Senkung. Simulation: mindestens 15 s Vorlauf nötig. Kommt Pumpe-aus im Mittel früher als 1 min vorher prognostiziert (Spalte „Fehler 1 min vorher“), verlängert sich die Restzeit automatisch um diese Verspätung (Median der letzten 10 Phasen, ab 3 Phasen, höchstens 180 s). Wirkt nur, wenn die Warmwasser-Beobachtung aktiv ist.</small></p>
 </section>
 
 <section>
@@ -298,6 +298,8 @@ async function refreshWW() {
       ["Überlauf nach Schwelle", L.overrun_s == null ? "–" : L.overrun_s + " s" + (L.overrun_n < 3 ? " (Festwert, wenig Daten)" : " (n=" + L.overrun_n + ")")],
       ["Wärme je Phase", L.heat_kwh == null ? "–" : L.heat_kwh.toFixed(2) + " kWh (n=" + L.heat_n + ")"],
       ["COP Warmwasser", L.cop == null ? "–" : L.cop.toFixed(2) + " (n=" + L.cop_n + ")"],
+      ["Vorwarnung früher um", L.warn_bias_n == null ? "–" : (L.warn_bias_n < 3 ? "0 s (wenig Daten)" : L.warn_bias_s + " s (n=" + L.warn_bias_n + ")")],
+      ["Absenkung vor WP-Stopp", !L.warn_eval_n ? "–" : L.warn_before_n + " von " + L.warn_eval_n + (L.warn_lead_median_s == null ? "" : " (Median " + L.warn_lead_median_s + " s)")],
       ["Typische Dauer", w.durations ? n0(w.durations.median_min) + " min (" + n0(w.durations.min_min) + "–" + n0(w.durations.max_min) + ")" : "–"],
       ["Treffer 1 min vorher", acc("60")], ["Treffer 5 min vorher", acc("300")], ["Treffer 10 min vorher", acc("600")]]
       .map(([k, v]) => `<div>${k}<b style="font-size:15px">${v}</b></div>`).join("");
@@ -306,10 +308,19 @@ async function refreshWW() {
       `<td>${p.tail_s ?? "–"} s</td>` +
       `<td title="${p.heat_tail_kwh == null ? "" : "Nachlauf: " + p.heat_tail_kwh.toFixed(2) + " kWh"}">${p.heat_kwh == null ? "–" : p.heat_kwh.toFixed(2) + " kWh"}</td>` +
       `<td title="${p.el_kwh == null ? "" : "Strom: " + p.el_kwh.toFixed(2) + " kWh"}">${p.cop == null ? "–" : p.cop.toFixed(2)}</td>` +
-      `<td>${p.pred_err_s && p.pred_err_s["60"] != null ? p.pred_err_s["60"] + " s" : "–"}</td></tr>`).join("");
-    $("ww_tbl").innerHTML = "<tr><th>Start</th><th>Dauer</th><th>Temperatur</th><th>Rate</th><th>Leistung</th><th>Typ</th><th>Nachlauf</th><th>Wärme</th><th>COP</th><th>Fehler 1 min vorher</th></tr>" + rows;
+      `<td>${p.pred_err_s && p.pred_err_s["60"] != null ? p.pred_err_s["60"] + " s" : "–"}</td>` +
+      `<td>${warnTxt(p)}</td></tr>`).join("");
+    $("ww_tbl").innerHTML = "<tr><th>Start</th><th>Dauer</th><th>Temperatur</th><th>Rate</th><th>Leistung</th><th>Typ</th><th>Nachlauf</th><th>Wärme</th><th>COP</th><th>Fehler 1 min vorher</th><th title="Auslöser der WR-Absenkung relativ zum Leistungsabfall der WP">Absenkung</th></tr>" + rows;
     try { await wwCharts(w); } catch (e) { $("ww_chead").textContent = "Diagramm-Fehler: " + e.message; }
   } catch (e) { $("ww_state").textContent = "Warmwasser-Status nicht erreichbar"; wwRun = null; updWP(); }
+}
+
+// Bewertung der WR-Absenkung: vor oder nach dem Leistungsabfall der WP
+function warnTxt(p) {
+  if (!("warn_lead_s" in p)) return "–";                     // nicht bewertet (ältere Phase / Nachlauf offen)
+  const v = p.warn_lead_s;
+  if (v == null) return `<span style="color:#e53935">keine</span>`;
+  return v > 0 ? `<span style="color:#43a047">${v} s vorher</span>` : `<span style="color:#e53935">${-v} s danach</span>`;
 }
 
 // ---------- Warmwasser-Diagramme ----------
@@ -335,19 +346,22 @@ async function wwCharts(w) {
     ["ww_ch_t", "ww_ch_p"].forEach(id => $(id).innerHTML = ""); ["ww_lg_t", "ww_lg_p"].forEach(id => $(id).innerHTML = "");
     return;
   }
-  const lead = Number($("ww_warn_lead_s").value) || 60;
+  // wirksamer Vorlauf = eingestellt + gelernte Verspätung der Prognose (wie der Regler rechnet)
+  const lead = (Number($("ww_warn_lead_s").value) || 60) + ((w.learned || {}).warn_bias_s || 0);
   let errTxt = "";
   if (p && p.pred_err_s && p.pred_err_s["60"] != null) errTxt = ` <small>Fehler 1 min vorher: ${p.pred_err_s["60"]} s</small>`;
+  if (p && "warn_lead_s" in p) errTxt += ` <small>Absenkung: ${warnTxt(p)}</small>`;
   $("ww_chead").innerHTML = head + errTxt + back;
-  drawWW(cv, live, lead, p ? p.tail_s : null);
+  drawWW(cv, live, lead, p ? p.tail_s : null, p && p.warn_ts != null ? p.warn_ts - p.start : null);
 }
 
-function drawWW(cv, live, lead, tail) {
+function drawWW(cv, live, lead, tail, warnAct) {
   const AC = "#03a9f4", RED = "#e53935", OR = "#fb8c00", GR = "#8e24aa";
   // markante Zeitpunkte (s ab Pumpe-an)
   const end = cv.end, compStop = live ? cv.comp_stop : (end != null && tail != null ? end + tail : null);
   let warn = null;
   if (live) warn = cv.comp_stop != null ? cv.comp_stop - lead : null;
+  else if (warnAct != null) warn = warnAct;        // tatsächlich ausgelöst (seit 0.7.2 gespeichert)
   else {
     const pr = cv.pred || [], hit = pr.find(q => q[2] - q[0] <= lead);
     if (hit) warn = hit[0];
@@ -394,7 +408,7 @@ function drawWW(cv, live, lead, tail) {
     if (cv.proj) g += `<polyline points="${cv.proj.map(q => `${x(q[0])},${y(q[1])}`).join(" ")}" fill="none" stroke="${AC}" stroke-width="2" stroke-dasharray="6 4"/>`;
     $("ww_ch_t").innerHTML = g;
     $("ww_lg_t").innerHTML = `<span><i style="border-color:${AC}"></i>Speichertemperatur</span>` + (cv.proj ? `<span><i style="border-color:${AC};border-top-style:dashed"></i>Hochrechnung</span>` : "") +
-      `<span><i style="border-color:#8888;border-top-width:6px;opacity:.5"></i>WP-Leistung (rechte Achse)</span><span><i style="border-color:${GR};border-top-style:dashed"></i>Vorwarnung (${lead} s vor Verdichter-Stopp)</span>`;
+      `<span><i style="border-color:#8888;border-top-width:6px;opacity:.5"></i>WP-Leistung (rechte Achse)</span><span><i style="border-color:${GR};border-top-style:dashed"></i>${!live && warnAct != null ? "Vorwarnung (tatsächlich ausgelöst)" : "Vorwarnung (" + lead + " s vor Verdichter-Stopp)"}</span>`;
   }
 
   // --- Verlauf der Prognose: vorhergesagtes Pumpe-aus über der Zeit

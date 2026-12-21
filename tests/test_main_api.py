@@ -118,6 +118,17 @@ def test_ww_announced_only_for_fresh_estimate_within_lead(monkeypatch):
     assert not main.ww_announced(dict(o, ww_warn_enabled=False), 1001.0, st)
 
 
+
+def test_ww_announced_lead_extended_by_learned_bias(monkeypatch):
+    o = dict(main.DEFAULTS)                                            # 60 s Vorlauf
+    monkeypatch.setitem(main.ww_status, "ts", 1000.0)
+    monkeypatch.setitem(main.ww_status, "est_running", True)
+    monkeypatch.setitem(main.ww_status, "est_remaining_min", 1.4)      # 84 s
+    monkeypatch.setitem(main.ww_status, "learned", {})
+    assert not main.ww_announced(o, 1001.0, {})
+    monkeypatch.setitem(main.ww_status, "learned", {"warn_bias_s": 30})
+    assert main.ww_announced(o, 1001.0, {})
+
 def test_ww_announced_gives_up_after_max_duration(monkeypatch):
     o = dict(main.DEFAULTS, ww_warn_max_s=120)
     st = {}
