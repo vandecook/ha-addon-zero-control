@@ -222,3 +222,49 @@ def test_energy_fields_survive_history_reload():
     run_e(o, c, 2100, 2400, Tend, 0, False, False, 40, 0, 0.04)
     o2 = WWObserver(history=o.history())
     assert o2.phases[0]["heat_kwh"] == o.phases[0]["heat_kwh"] and o2.learned()["cop_n"] == 1
+
+
+def _phase(o, soll=44.0):
+    run(o, 0, 600, 42.0, 0, False, False, 40)
+    Tend = run(o, 600, 600 + 1500, 42.0, 10, True, True, 1300, soll=soll, dead_s=300)
+    return Tend
+
+
+def test_live_snapshot_has_curve_with_projection():
+    o = WWObserver()
+    _phase(o)                                    # Phase läuft noch (Pumpe an)
+    s = o.snapshot(2100)
+    cv = s["phase"]["curve"]
+    assert cv["start"] == 600 and cv["now"] == 1500
+    assert cv["stop_t"] == round(44.0 + o.bcfg.stop_k, 1) and cv["soll"] == 44.0
+    assert cv["T"][0][0] == 0 and cv["T"][-1][0] >= 1480
+    assert all(b[0] - a[0] >= 10 for a, b in zip(cv["T"], cv["T"][1:]))
+    assert cv["P"] and cv["P"][-1][1] == 1300
+    assert cv["pred"] and len(cv["pred"][0]) == 3
+    assert cv["proj"][0][0] == 1500
+    assert cv["proj"][1][1] == cv["stop_t"] and cv["proj"][1][0] >= 1500
+    assert cv["comp_stop"] >= cv["pump_off"] >= 1500
+
+
+def test_finished_phase_keeps_thinned_curve_and_is_retrievable():
+    o = WWObserver()
+    Tend = _phase(o)
+    run(o, 2100, 2400, Tend, 0, False, False, 40)
+    p = o.phases[0]
+    cv = p["curve"]
+    assert cv["end"] == 1500
+    assert all(b[0] - a[0] >= 30 for a, b in zip(cv["T"][:-1], cv["T"][1:-1]))
+    assert cv["T"][-1][0] >= 1480                # letzter Punkt bleibt erhalten
+    assert len(cv["T"]) <= 1500 / 30 + 2
+    d = o.phase_detail(p["start"])
+    assert d["curve"] == cv and not any(k.startswith("_") for k in d)
+    assert o.phase_detail(12345) is None
+    last = o.snapshot(2400)["last_phases"][0]
+    assert "curve" not in last and last["has_curve"] is True
+    assert "curve" in o.history()["phases"][0]
+
+
+def test_old_history_without_curve_still_loads():
+    o = WWObserver(history={"phases": [{"start": 1, "dur_min": 20, "klass": "WW-only", "dead_min": 5,
+                                        "rate_k_h": 12, "soll": 44.0, "pred_err_s": {}}]})
+    assert o.snapshot(10)["last_phases"][0]["has_curve"] is False

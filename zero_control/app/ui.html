@@ -33,6 +33,13 @@
   table { width:100%; border-collapse:collapse; font-size:12px; margin-top:8px; }
   th, td { text-align:right; padding:3px 6px; border-bottom:1px solid var(--b); }
   th:first-child, td:first-child { text-align:left; }
+  tr.pick { cursor:pointer; } tr.pick:hover td { background:#8881; } tr.sel td { background:#03a9f422; }
+  .chead { display:flex; align-items:center; gap:10px; margin:14px 0 4px; font-weight:600; }
+  .chead button { font:inherit; font-size:12px; border:1px solid var(--b); border-radius:4px; background:none; color:inherit; padding:2px 8px; cursor:pointer; }
+  svg.chart { width:100%; height:auto; display:block; }
+  svg.chart text { fill:currentColor; font-size:11px; }
+  .legend { font-size:11px; opacity:.8; display:flex; flex-wrap:wrap; gap:4px 14px; margin:2px 0 6px; }
+  .legend i { display:inline-block; width:16px; height:0; border-top:2px solid; vertical-align:middle; margin-right:4px; }
 </style>
 </head>
 <body>
@@ -113,6 +120,11 @@
   <div class="kv" id="ww_kv"></div>
   <div class="bar" id="ww_bar"></div><div class="scale" id="ww_scale"></div>
   <p><small id="ww_note"></small></p>
+  <div class="chead" id="ww_chead"></div>
+  <svg class="chart" id="ww_ch_t" viewBox="0 0 860 240"></svg>
+  <div class="legend" id="ww_lg_t"></div>
+  <svg class="chart" id="ww_ch_p" viewBox="0 0 860 170"></svg>
+  <div class="legend" id="ww_lg_p"></div>
   <div class="kv" id="ww_learned"></div>
   <table id="ww_tbl"></table>
 </section>
@@ -289,14 +301,116 @@ async function refreshWW() {
       ["Typische Dauer", w.durations ? n0(w.durations.median_min) + " min (" + n0(w.durations.min_min) + "–" + n0(w.durations.max_min) + ")" : "–"],
       ["Treffer 1 min vorher", acc("60")], ["Treffer 5 min vorher", acc("300")], ["Treffer 10 min vorher", acc("600")]]
       .map(([k, v]) => `<div>${k}<b style="font-size:15px">${v}</b></div>`).join("");
-    const rows = (w.last_phases || []).map(p => `<tr><td>${new Date(p.start * 1000).toLocaleString([], {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}</td>` +
+    const rows = (w.last_phases || []).map(p => `<tr${p.has_curve ? ` class="pick${wwSel === p.start ? " sel" : ""}" onclick="wwPick(${p.start})" title="Kurve anzeigen"` : ""}><td>${new Date(p.start * 1000).toLocaleString([], {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"})}</td>` +
       `<td>${n0(p.dur_min)} min</td><td>${n1(p.t_start)}→${n1(p.t_end)} °C</td><td>${n0(p.rate_k_h)} K/h</td><td>${p.p_mean_w ?? "–"} W</td><td>${p.klass}</td>` +
       `<td>${p.tail_s ?? "–"} s</td>` +
       `<td title="${p.heat_tail_kwh == null ? "" : "Nachlauf: " + p.heat_tail_kwh.toFixed(2) + " kWh"}">${p.heat_kwh == null ? "–" : p.heat_kwh.toFixed(2) + " kWh"}</td>` +
       `<td title="${p.el_kwh == null ? "" : "Strom: " + p.el_kwh.toFixed(2) + " kWh"}">${p.cop == null ? "–" : p.cop.toFixed(2)}</td>` +
       `<td>${p.pred_err_s && p.pred_err_s["60"] != null ? p.pred_err_s["60"] + " s" : "–"}</td></tr>`).join("");
     $("ww_tbl").innerHTML = "<tr><th>Start</th><th>Dauer</th><th>Temperatur</th><th>Rate</th><th>Leistung</th><th>Typ</th><th>Nachlauf</th><th>Wärme</th><th>COP</th><th>Fehler 1 min vorher</th></tr>" + rows;
+    try { await wwCharts(w); } catch (e) { $("ww_chead").textContent = "Diagramm-Fehler: " + e.message; }
   } catch (e) { $("ww_state").textContent = "Warmwasser-Status nicht erreichbar"; wwRun = null; updWP(); }
+}
+
+// ---------- Warmwasser-Diagramme ----------
+let wwSel = null, wwSelData = null;   // gewählte abgeschlossene Phase (Start in s) und ihre Daten
+function wwPick(start) { wwSel = wwSel === start ? null : start; refreshWW(); }
+async function wwPhase(start) {
+  if (wwSelData && wwSelData.start === start) return wwSelData;
+  const r = await fetch("api/ww_phase?start=" + start);
+  wwSelData = r.ok ? await r.json() : { start, curve: null };
+  return wwSelData;
+}
+const dtfmt = ts => new Date(ts * 1000).toLocaleString([], {day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"});
+
+async function wwCharts(w) {
+  let cv = null, head = "", live = false, p = null;
+  const lastWithCurve = (w.last_phases || []).find(x => x.has_curve);
+  if (wwSel != null) { p = await wwPhase(wwSel); cv = p.curve; head = "Phase " + dtfmt(wwSel); }
+  else if (w.phase && w.phase.curve) { cv = w.phase.curve; live = true; head = "Laufende Phase (live)"; }
+  else if (lastWithCurve) { p = await wwPhase(lastWithCurve.start); cv = p.curve; head = "Letzte Phase " + dtfmt(lastWithCurve.start); }
+  const back = wwSel != null ? ` <button type="button" onclick="wwPick(null)">${w.phase ? "zurück zu live" : "zurück"}</button>` : "";
+  if (!cv || !cv.T || !cv.T.length) {
+    $("ww_chead").innerHTML = (wwSel != null ? "Für diese Phase ist keine Kurve gespeichert." : "Noch keine Kurve – sie erscheint mit der nächsten Warmwasser-Phase.") + back;
+    ["ww_ch_t", "ww_ch_p"].forEach(id => $(id).innerHTML = ""); ["ww_lg_t", "ww_lg_p"].forEach(id => $(id).innerHTML = "");
+    return;
+  }
+  const lead = Number($("ww_warn_lead_s").value) || 60;
+  let errTxt = "";
+  if (p && p.pred_err_s && p.pred_err_s["60"] != null) errTxt = ` <small>Fehler 1 min vorher: ${p.pred_err_s["60"]} s</small>`;
+  $("ww_chead").innerHTML = head + errTxt + back;
+  drawWW(cv, live, lead, p ? p.tail_s : null);
+}
+
+function drawWW(cv, live, lead, tail) {
+  const AC = "#03a9f4", RED = "#e53935", OR = "#fb8c00", GR = "#8e24aa";
+  // markante Zeitpunkte (s ab Pumpe-an)
+  const end = cv.end, compStop = live ? cv.comp_stop : (end != null && tail != null ? end + tail : null);
+  let warn = null;
+  if (live) warn = cv.comp_stop != null ? cv.comp_stop - lead : null;
+  else { const hit = (cv.pred || []).find(q => q[2] - q[0] <= lead); warn = hit ? hit[0] : null; }
+  const tLast = cv.T[cv.T.length - 1][0];
+  let xmax = Math.max(tLast, cv.now || 0, cv.pump_off || 0, compStop || 0, end || 0) + 60;
+  xmax = Math.ceil(xmax / 300) * 300;
+  const L = 46, R = 52, x = t => L + (t / xmax) * (860 - L - R);
+  const xticks = (H, B) => { let g = ""; const st = xmax > 3600 ? 600 : 300;
+    for (let t = 0; t <= xmax; t += st) g += `<line x1="${x(t)}" x2="${x(t)}" y1="8" y2="${H - B}" stroke="#8883"/><text x="${x(t)}" y="${H - B + 14}" text-anchor="middle">${t / 60} min</text>`;
+    return g; };
+  const vline = (t, H, B, col, dash, lbl, row) => t == null || t < 0 || t > xmax ? "" :
+    `<line x1="${x(t)}" x2="${x(t)}" y1="8" y2="${H - B}" stroke="${col}" stroke-width="1.5"${dash ? ' stroke-dasharray="5 4"' : ""}/>` +
+    (lbl ? `<text x="${x(t) + 3}" y="${18 + row * 12}" style="fill:${col}">${lbl}</text>` : "");
+
+  // --- Temperatur + Leistung
+  {
+    const H = 240, B = 22, T = cv.T.map(q => q[1]);
+    let lo = Math.min(...T, cv.t_start ?? 99), hi = Math.max(...T, cv.stop_t ?? 0);
+    lo = Math.floor(lo - 0.5); hi = Math.ceil(hi + 0.5);
+    const y = v => 8 + (hi - v) / (hi - lo) * (H - B - 8);
+    const pmax = Math.ceil(Math.max(1500, ...cv.P.map(q => q[1])) * 2 / 500) * 500, yp = v => 8 + (1 - v / pmax) * (H - B - 8);
+    let g = xticks(H, B);
+    const yst = hi - lo > 8 ? 2 : 1;
+    for (let v = lo; v <= hi; v += yst) g += `<line x1="${L}" x2="${860 - R}" y1="${y(v)}" y2="${y(v)}" stroke="#8883"/><text x="${L - 4}" y="${y(v) + 4}" text-anchor="end">${v} °C</text>`;
+    for (let v = 0; v <= pmax / 2; v += 500) g += `<text x="${860 - R + 4}" y="${yp(v) + 4}" style="opacity:.6">${v} W</text>`;
+    if (cv.P.length) {
+      const pts = cv.P.map(q => `${x(q[0])},${yp(q[1])}`).join(" ");
+      g += `<polygon points="${x(cv.P[0][0])},${yp(0)} ${pts} ${x(cv.P[cv.P.length - 1][0])},${yp(0)}" fill="#8882" stroke="#8888" stroke-width="1"/>`;
+    }
+    if (cv.soll != null) g += `<line x1="${L}" x2="${860 - R}" y1="${y(cv.soll)}" y2="${y(cv.soll)}" stroke="currentColor" stroke-opacity=".5" stroke-dasharray="3 3"/><text x="${L + 4}" y="${y(cv.soll) - 3}" style="opacity:.7">Soll ${n1(cv.soll)}</text>`;
+    if (cv.stop_t != null) g += `<line x1="${L}" x2="${860 - R}" y1="${y(cv.stop_t)}" y2="${y(cv.stop_t)}" stroke="${RED}" stroke-dasharray="6 3"/><text x="${L + 4}" y="${y(cv.stop_t) - 3}" style="fill:${RED}">Abschaltschwelle ${n1(cv.stop_t)}</text>`;
+    g += vline(warn, H, B, GR, true, "Vorwarnung", 0);
+    g += vline(cv.reach, H, B, OR, true, "Schwelle erreicht", 1);
+    if (live) { g += vline(cv.now, H, B, "currentColor", false, "jetzt", 2); g += vline(cv.pump_off, H, B, AC, true, "Pumpe aus?", 3);
+                if (cv.comp_stop !== cv.pump_off) g += vline(cv.comp_stop, H, B, RED, true, "Verdichter-Stopp?", 4); }
+    else { g += vline(end, H, B, AC, false, "Pumpe aus", 3); if (compStop != null && compStop !== end) g += vline(compStop, H, B, RED, false, "Verdichter-Stopp", 4); }
+    g += `<polyline points="${cv.T.map(q => `${x(q[0])},${y(q[1])}`).join(" ")}" fill="none" stroke="${AC}" stroke-width="2.2"/>`;
+    if (cv.proj) g += `<polyline points="${cv.proj.map(q => `${x(q[0])},${y(q[1])}`).join(" ")}" fill="none" stroke="${AC}" stroke-width="2" stroke-dasharray="6 4"/>`;
+    $("ww_ch_t").innerHTML = g;
+    $("ww_lg_t").innerHTML = `<span><i style="border-color:${AC}"></i>Speichertemperatur</span>` + (cv.proj ? `<span><i style="border-color:${AC};border-top-style:dashed"></i>Hochrechnung</span>` : "") +
+      `<span><i style="border-color:#8888;border-top-width:6px;opacity:.5"></i>WP-Leistung (rechte Achse)</span><span><i style="border-color:${GR};border-top-style:dashed"></i>Vorwarnung (${lead} s vor Verdichter-Stopp)</span>`;
+  }
+
+  // --- Verlauf der Prognose: vorhergesagtes Pumpe-aus über der Zeit
+  {
+    const H = 170, B = 22, pr = cv.pred || [];
+    if (!pr.length) { $("ww_ch_p").innerHTML = `<text x="430" y="80" text-anchor="middle" style="opacity:.6">noch keine Prognose</text>`; $("ww_lg_p").innerHTML = ""; return; }
+    const ref = live ? cv.pump_off : end, vals = pr.map(q => q[1]).concat(ref != null ? [ref] : []);
+    let lo = Math.min(...vals), hi = Math.max(...vals);
+    const pad = Math.max(60, (hi - lo) * 0.1); lo = Math.max(0, Math.floor((lo - pad) / 60) * 60); hi = Math.ceil((hi + pad) / 60) * 60;
+    const y = v => 8 + (hi - Math.max(lo, Math.min(hi, v))) / (hi - lo) * (H - B - 8);
+    let g = xticks(H, B);
+    const st = Math.max(60, Math.ceil((hi - lo) / 5 / 60) * 60);
+    for (let v = lo; v <= hi; v += st) g += `<line x1="${L}" x2="${860 - R}" y1="${y(v)}" y2="${y(v)}" stroke="#8883"/><text x="${L - 4}" y="${y(v) + 4}" text-anchor="end">${Math.round(v / 60)} min</text>`;
+    // Diagonale: Zeit = Prognose (hier trifft die Prognose das Ende)
+    const d0 = Math.max(lo, 0), d1 = Math.min(hi, xmax);
+    if (d1 > d0) g += `<line x1="${x(d0)}" y1="${y(d0)}" x2="${x(d1)}" y2="${y(d1)}" stroke="currentColor" stroke-opacity=".3" stroke-dasharray="2 3"/>`;
+    if (ref != null) g += `<line x1="${L}" x2="${860 - R}" y1="${y(ref)}" y2="${y(ref)}" stroke="${live ? AC : RED}" stroke-dasharray="6 3"/><text x="${860 - R - 4}" y="${y(ref) - 4}" text-anchor="end" style="fill:${live ? AC : RED}">${live ? "aktuelle Prognose" : "tatsächliches Pumpe-aus"}</text>`;
+    g += vline(warn, H, B, GR, true, "", 0);
+    if (!live && end != null && end - 60 >= 0) g += vline(end - 60, H, B, "currentColor", false, "1 min vorher", 0);
+    g += `<polyline points="${pr.map(q => `${x(q[0])},${y(q[1])}`).join(" ")}" fill="none" stroke="${OR}" stroke-width="2"/>`;
+    $("ww_ch_p").innerHTML = g;
+    $("ww_lg_p").innerHTML = `<span><i style="border-color:${OR}"></i>prognostiziertes Pumpe-aus (min ab Start), über der Zeit</span>` +
+      (live ? "" : `<span><i style="border-color:${RED};border-top-style:dashed"></i>tatsächlich – Abstand = Fehler der Prognose</span>`);
+  }
 }
 
 async function refreshHK() {

@@ -19,6 +19,7 @@ class ObsConfig:
     min_phase_s: float = 120        # kürzere Pumpenläufe zählen nicht als Phase
     tail_wait_s: float = 300        # so lange auf den Verdichter-Stopp nach Pumpe-aus warten
     max_phases: int = 100
+    curve_step_s: float = 30        # Abstand der Kurvenpunkte, die je Phase im Verlauf gespeichert werden
     max_est_run_min: float = 150    # Schätzer meldet spätestens dann 'läuft nicht' (Messdaten: max. ~90 min)
     # Überlauf: Pumpe läuft nach Erreichen von Soll + stop_k noch weiter (Messung Dez. 2026: ~45-110 s).
     overrun_default_s: float = 40   # gilt, bis >= 3 Phasen gemessen sind
@@ -122,7 +123,7 @@ class WWObserver:
             self.latched_off = False
             self.phase = {"start": ts, "soll": self.soll, "t_start": self.T, "lag_start_s": lag,
                           "run_start": run_start, "T": [(ts, self.T)] if self.T is not None else [],
-                          "preds": [], "p_sum": 0.0, "p_n": 0, "reach": None,
+                          "preds": [], "P": [], "p_sum": 0.0, "p_n": 0, "reach": None,
                           "c0": self._read_counters(ts)}
         elif not pump and self.phase is not None:
             self._finish_phase(ts)
@@ -186,12 +187,14 @@ class WWObserver:
             ph["reach"] = ts                  # Abschaltschwelle erstmals erreicht
         if self.T is not None and (not ph["T"] or ts - ph["T"][-1][0] >= 10):
             ph["T"].append((ts, self.T))
+        if power_w is not None and (not ph["P"] or ts - ph["P"][-1][0] >= 10):
+            ph["P"].append((ts, power_w))
         if power_w is not None and ts - ph["start"] >= 60:
             ph["p_sum"] += power_w
             ph["p_n"] += 1
         pred = self._predict(ts)
         if pred and (not ph["preds"] or ts - ph["preds"][-1][0] >= 10):
-            ph["preds"].append((ts, pred["pump_off_ts"]))
+            ph["preds"].append((ts, pred["pump_off_ts"], pred["comp_stop_ts"]))
 
     def _predict(self, ts):
         ph = self.phase
@@ -226,10 +229,11 @@ class WWObserver:
             rate = (t_end - t_rise) / ((ts - rise) / 3600)
         errs = {}
         for lead in (60, 300, 600):
-            cand = [p for t, p in ph["preds"] if t <= ts - lead]
+            cand = [p for t, p, _ in ph["preds"] if t <= ts - lead]
             if cand:
                 errs[str(lead)] = round(cand[-1] - ts)           # Vorhersage Pumpe-aus minus tatsächlich
         overrun = ts - ph["reach"] if ph.get("reach") is not None else None
+        curve = self._curve(ph, self.cfg.curve_step_s, end=ts)
         rec = {"start": round(ph["start"]), "end": round(ts), "dur_min": round(dur / 60, 1),
                "soll": ph["soll"], "t_start": round(t0, 1) if t0 is not None else None, "t_end": round(t_end, 1),
                "dead_min": round(dead, 1) if dead is not None else None,
@@ -238,7 +242,8 @@ class WWObserver:
                "klass": self._class(ph["lag_start_s"]),
                "p_mean_w": round(ph["p_sum"] / ph["p_n"]) if ph["p_n"] else None,
                "tail_s": None, "pred_err_s": errs,
-               "overrun_s": round(overrun) if overrun is not None and overrun <= 600 else None}
+               "overrun_s": round(overrun) if overrun is not None and overrun <= 600 else None,
+               "curve": curve}
         c1 = self._read_counters(ts)
         self._book_energy(rec, ph.get("c0"), c1)
         if dead is not None and rate is not None:
@@ -251,6 +256,40 @@ class WWObserver:
             self.pending_c = c1
         else:
             rec["tail_s"] = 0                 # Verdichter war schon aus
+
+    # ---------------------------------------------------------------- Kurven
+    def _curve(self, ph, step, end=None):
+        """Verlauf einer Phase für Diagramme; Zeiten in s ab Pumpe-an, ausgedünnt auf `step`.
+
+        T: [t, °C], P: [t, W], pred: [t, Prognose Pumpe-aus, Prognose Verdichter-Stopp]."""
+        s0 = ph["start"]
+
+        def thin(pts):
+            out = []
+            for p in pts:
+                if not out or p[0] - out[-1][0] >= step:
+                    out.append(p)
+            if pts and out[-1] is not pts[-1]:
+                out.append(pts[-1])
+            return out
+
+        soll = ph["soll"]
+        c = {"soll": soll, "stop_t": round(soll + self.bcfg.stop_k, 1) if soll is not None else None,
+             "t_start": round(ph["t_start"], 1) if ph["t_start"] is not None else None,
+             "reach": round(ph["reach"] - s0) if ph.get("reach") is not None else None,
+             "T": [[round(t - s0), round(v, 2)] for t, v in thin(ph["T"])],
+             "P": [[round(t - s0), round(v)] for t, v in thin(ph["P"])],
+             "pred": [[round(t - s0), round(a - s0), round(b - s0)] for t, a, b in thin(ph["preds"])]}
+        if end is not None:
+            c["end"] = round(end - s0)
+        return c
+
+    def phase_detail(self, start):
+        """Abgeschlossene Phase mit Kurve, gesucht über ihren Start (s)."""
+        for p in reversed(self.phases):
+            if p.get("start") == start:
+                return {k: v for k, v in p.items() if not k.startswith("_")}
+        return None
 
     # ---------------------------------------------------------------- Ausgabe
     def learned(self):
@@ -345,9 +384,20 @@ class WWObserver:
                 s["phase"].update(remaining_min=round(pr["remaining_min"], 1),
                                   pump_off_ts=round(pr["pump_off_ts"]), comp_stop_ts=round(pr["comp_stop_ts"]),
                                   tail_s=pr["tail_s"])
+            cv = self._curve(self.phase, 10)
+            cv["start"] = round(self.phase["start"])
+            cv["now"] = round(ts - self.phase["start"])
+            if pr and self.T is not None and cv["stop_t"] is not None:
+                # Hochrechnung: von jetzt bis zur Abschaltschwelle (erreicht = Pumpe-aus minus Überlauf)
+                reach = self.phase["reach"] if self.phase["reach"] is not None else pr["pump_off_ts"] - self._overrun_est()
+                cv["proj"] = [[cv["now"], round(self.T, 2)], [round(max(reach, ts) - self.phase["start"]), cv["stop_t"]]]
+                cv["pump_off"] = round(pr["pump_off_ts"] - self.phase["start"])
+                cv["comp_stop"] = round(pr["comp_stop_ts"] - self.phase["start"])
+            s["phase"]["curve"] = cv
         run, rem = self.running_estimate(ts)
         s["est_running"], s["est_remaining_min"] = run, (round(rem, 1) if rem is not None else None)
         s["est_reason"] = self.est_reason
         s["durations"] = self._duration_stats()
-        s["last_phases"] = self.phases[-10:][::-1]
+        s["last_phases"] = [dict({k: v for k, v in p.items() if k != "curve"}, has_curve="curve" in p)
+                            for p in self.phases[-10:][::-1]]
         return s

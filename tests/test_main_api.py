@@ -126,3 +126,17 @@ def test_ww_announced_gives_up_after_max_duration(monkeypatch):
     for t, exp in ((0, True), (100, True), (130, False)):
         monkeypatch.setitem(main.ww_status, "ts", float(t))
         assert main.ww_announced(o, float(t), st) is exp
+
+
+def test_ww_phase_endpoint():
+    from ww_observer import WWObserver
+    o = WWObserver(history={"phases": [{"start": 100, "dur_min": 20, "klass": "WW-only", "pred_err_s": {},
+                                        "curve": {"T": [[0, 42.0]]}, "_end": 5}]})
+    main.ww_obs["obs"] = None
+    assert main.ww_phase("/api/ww_phase?start=100")[0] == 404
+    main.ww_obs["obs"] = o
+    code, body = main.ww_phase("/x/api/ww_phase?start=100")
+    assert code == 200 and body["curve"]["T"] == [[0, 42.0]] and "_end" not in body
+    assert main.ww_phase("/api/ww_phase?start=7")[0] == 404
+    assert main.ww_phase("/api/ww_phase")[0] == 400
+    main.ww_obs["obs"] = None

@@ -6,6 +6,7 @@ import signal
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 
@@ -391,6 +392,21 @@ def _save_ww_history(obs: WWObserver) -> None:
         print(f"WW-Verlauf nicht gespeichert: {e}", flush=True)
 
 
+ww_obs = {"obs": None}           # Beobachter des WW-Threads, für die Phasen-Kurven der Oberfläche
+
+
+def ww_phase(raw_path: str):
+    """(Status, Antwort) für /api/ww_phase?start=<s>: abgeschlossene Phase samt Kurve."""
+    q = parse_qs(urlsplit(raw_path).query)
+    try:
+        start = int(float(q.get("start", [""])[0]))
+    except ValueError:
+        return 400, {"error": "start fehlt"}
+    obs = ww_obs["obs"]
+    p = obs.phase_detail(start) if obs is not None else None
+    return (200, p) if p else (404, {"error": "Phase nicht gefunden"})
+
+
 def ww_loop() -> None:
     obs, n_phases, published = None, 0, {}
     while True:
@@ -403,6 +419,7 @@ def ww_loop() -> None:
                 continue
             if obs is None:
                 obs = WWObserver(ObsConfig(), _load_ww_history()); n_phases = len(obs.phases)
+                ww_obs["obs"] = obs
             now = time.time()
             ps = [get_w(e) for e in o["ww_entities_power"]]
             power = sum(p for p in ps if p is not None) if any(p is not None for p in ps) else None
@@ -559,6 +576,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path.endswith("/api/ww"):
             with lock:
                 self._send(200, dict(ww_status, api_error=_api["auth_fail"]))
+        elif path.endswith("/api/ww_phase"):
+            self._send(*ww_phase(self.path))
         elif path.endswith("/api/hk"):
             with lock:
                 self._send(200, dict(hk_status, api_error=_api["auth_fail"]))
