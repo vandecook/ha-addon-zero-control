@@ -5,6 +5,7 @@ import re
 import signal
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -116,6 +117,10 @@ lock = threading.Lock()
 status = {"ts": None, "msg": "startet ...", "dry_run": True}
 ww_status = {"enabled": False, "msg": "startet ..."}
 hk_status = {"enabled": False, "msg": "startet ..."}
+# Verlauf der Regelung für das Live-Diagramm (nur im Speicher, nach Neustart leer)
+HIST_S = 3600
+HIST_FLAG_WARN, HIST_FLAG_BRAKE, HIST_FLAG_FAILSAFE = 1, 2, 4
+reg_hist = deque(maxlen=4000)   # [ts, Einspeisung netto, Limit, WR geregelt, WR ungeregelt, Hauslast, WP, Flags]
 _entity_cache = {"ts": 0, "data": []}
 
 
@@ -226,6 +231,31 @@ def list_entities() -> list:
 
 
 # ---------- Regelschleife ----------
+def record_hist(now, net, limit, inv, unc, load, flags):
+    """Einen Regeltakt für das Live-Diagramm merken (unter lock aufrufen); WP-Leistung aus der WW-Beobachtung."""
+    r = lambda v: None if v is None else round(v)
+    reg_hist.append([round(now, 1), r(net), r(limit), r(inv), r(unc), r(load), r(ww_status.get("power_w")), flags])
+    while reg_hist and now - reg_hist[0][0] > HIST_S:
+        reg_hist.popleft()
+
+
+def history(raw_path: str):
+    """(Status, Antwort) für /api/history?min=<Minuten>: Regelverlauf plus Grenzen für das Diagramm."""
+    q = parse_qs(urlsplit(raw_path).query)
+    try:
+        mins = min(max(float(q.get("min", ["30"])[0]), 1), HIST_S / 60)
+    except ValueError:
+        return 400, {"error": "min ungültig"}
+    o = load_config()
+    with lock:
+        now = time.time()
+        pts = [p for p in reg_hist if now - p[0] <= mins * 60]
+    return 200, {"now": now, "min": mins, "grid_limit_w": o["grid_limit_w"],
+                 "ceiling_w": min(o["target_feed_in_w"], o["grid_limit_w"] - o["safety_margin_w"]),
+                 "cols": ["ts", "net_out_w", "limit_w", "inverter_ac_w", "inverter_unc_w", "house_load_w", "wp_w", "flags"],
+                 "pts": pts}
+
+
 def ww_announced(o: dict, now: float, state: dict) -> bool:
     """True, wenn der WW-Schätzer das Verdichter-Ende innerhalb von ww_warn_lead_s erwartet.
 
@@ -272,6 +302,7 @@ def control_loop() -> None:
             prev, last_change = float(cfg.inverter_min_w), time.time()
             with lock:
                 status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=prev)
+                record_hist(time.time(), None, prev, inv, unc, None, HIST_FLAG_FAILSAFE)
             time.sleep(o["interval_s"])
             continue
         observed = {e: get_w(e) for e in o["sensors_observed_loads"]}
@@ -303,6 +334,8 @@ def control_loop() -> None:
                           house_load_w=d.house_load_w, net_out_w=d.net_out_w,
                           ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed,
                           ww_announced_drop_w=drop, ww_cut_w=round(drop * cfg.ww_reduce_pct / 100))
+            flags = (HIST_FLAG_WARN if drop > 0 else 0) | (HIST_FLAG_BRAKE if d.reason.startswith("NOTBREMSE") else 0)
+            record_hist(time.time(), d.net_out_w, prev, inv, unc, d.house_load_w, flags)
         time.sleep(o["interval_s"])
 
 
@@ -581,6 +614,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path.endswith("/api/ww"):
             with lock:
                 self._send(200, dict(ww_status, api_error=_api["auth_fail"]))
+        elif path.endswith("/api/history"):
+            self._send(*history(self.path))
         elif path.endswith("/api/ww_phase"):
             self._send(*ww_phase(self.path))
         elif path.endswith("/api/hk"):

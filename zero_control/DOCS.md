@@ -10,6 +10,15 @@ zusätzlich einen Warmwasser-Schätzer. Konfiguration über die Weboberfläche (
 2. Diese URL hinzufügen: `https://github.com/vandecook/ha-addon-zero-control`
 3. **Nulleinspeisung Plus** installieren und starten.
 
+## Live-Diagramm der Regelung
+
+Unter **Live-Status → Verlauf der Regelung** (10, 30 oder 60 min, alle 5 s aktualisiert):
+Einspeisung netto (negativ = Bezug), WR gesamt (geregelt + ungeregelt), WR-Limit, Hauslast und
+WP-Leistung, dazu Netzgrenze und Ziel. Lila hinterlegt = WP-Vorwarnung aktiv, rote Striche =
+Notbremse, grau = Fail-safe (AMIS-Messwert fehlt). Mit der Maus zeigt die Zeile darunter die Werte
+des Regeltakts. Der Verlauf liegt nur im Speicher (höchstens 60 min) und ist nach einem Neustart
+leer; abrufbar unter `api/history?min=<Minuten>`.
+
 ## Warmwasser: Energie je Phase (optional)
 
 Unter **Wärmepumpe → Warmwasser-Beobachtung → Energie je Phase** lassen sich zwei

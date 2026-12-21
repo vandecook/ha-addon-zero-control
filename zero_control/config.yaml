@@ -1,5 +1,5 @@
 name: Nulleinspeisung Plus
-version: "0.7.2"
+version: "0.7.3"
 slug: zero_control
 description: Regelt das Limit des Hoymiles-WR (OpenDTU-OnBattery) so, dass die Netzeinspeisung (AMIS) das Netzbetreiber-Maximum nie überschreitet. Konfiguration über die Weboberfläche.
 arch: [amd64, aarch64]
