@@ -51,9 +51,11 @@ def decide(m: Measurements, cfg: Config, prev_limit_w: float,
     target = ceiling + load - cut - m.uncontrolled_ac_w
     target = min(max(target, cfg.inverter_min_w), cfg.inverter_max_w)
 
-    # Notbremse: Einspeisung über dem Limit -> sofort um Überschreitung (+Reserve) senken.
-    if m.grid_out_w > cfg.grid_limit_w:
-        cut = prev_limit_w - (m.grid_out_w - ceiling)
+    # Notbremse: saldierte Einspeisung über dem Limit -> sofort um Überschreitung (+Reserve) senken.
+    # Saldo statt Out allein: AMIS Out/In sind nicht saldiert, eine Phase kann einspeisen,
+    # während eine andere mehr bezieht (dann ist die echte Einspeisung kleiner).
+    if net_out > cfg.grid_limit_w:
+        cut = prev_limit_w - (net_out - ceiling)
         new = min(target, max(cut, cfg.inverter_min_w))
         return Decision(new, load, net_out, "NOTBREMSE: Einspeisung > Limit")
 
