@@ -5,7 +5,7 @@ Das WR-Limit holt das Skript selbst aus InfluxDB (influx.env).
 
 Aufruf:  python auswertung_regelung.py 2026-12-14 2026-12-21
 
-Alle Werte saldiert (AMIS Out − In), denn Out und In sind je Phase nicht saldiert.
+Saldo = AMIS In − Out: Bezug positiv, Einspeisung negativ (Out und In sind je Phase nicht saldiert).
 Nur Zeiten mit Produktion (HMS-1600 > 15 W) zählen. Raster 5 s, Zeitzone UTC+1.
 """
 import bisect, csv, datetime as dt, gzip, os, sys
@@ -63,8 +63,8 @@ def main(start, end):
     OUT, IN = Series(ser["amis_main_active_power_out"]), Series(ser["amis_main_active_power_in"])
     INV, UNC = Series(ser["hoymiles_1600_4t_power"]), Series(ser["hoymiles_400_1t_power"])
     lim = ser[LIMIT_ENTITY]
-    print("Tag         Prod-h  WR-kWh  Einsp-Wh  Bezug-Wh  |Saldo|Ø  P5/P50/P95 W     Saldo>0  "
-          "Saldo>800 s  Out>800 s  max Saldo  Limit-Upd.  davon <=10W")
+    print("Tag         Prod-h  WR-kWh  Einsp-Wh  Bezug-Wh  |Saldo|Ø  P5/P50/P95 W     Saldo<0  "
+          "Saldo<-800 s  Out>800 s  min Saldo  Limit-Upd.  davon <=10W")
     day = dt.date.fromisoformat(start)
     while day <= dt.date.fromisoformat(end):
         a = dt.datetime.combine(day, dt.time(), TZ).timestamp()
@@ -73,10 +73,10 @@ def main(start, end):
         while t < stop:
             o, i, inv = OUT(t), IN(t), INV(t) or 0.0
             if o is not None and i is not None and inv > 15:
-                n = o - i
+                n = i - o                      # Bezug +, Einspeisung −
                 nets.append(n)
                 e_inv += (inv + (UNC(t) or 0.0)) * STEP / 3600
-                s800 += STEP if n > GRID_LIMIT_W else 0
+                s800 += STEP if n < -GRID_LIMIT_W else 0
                 o800 += STEP if o > GRID_LIMIT_W else 0
             t += STEP
         lv = [v for tt, v in sorted(lim) if a <= tt < a + 86400]
@@ -85,10 +85,10 @@ def main(start, end):
             s, n = sorted(nets), len(nets)
             p = lambda q: s[int(q * (n - 1))]
             w = STEP / 3600
-            print(f"{day}  {n * STEP / 3600:5.1f}  {e_inv / 1000:6.2f}  {sum(max(x, 0) for x in nets) * w:8.0f}  "
-                  f"{sum(max(-x, 0) for x in nets) * w:8.0f}  {sum(map(abs, nets)) / n:8.0f}  "
-                  f"{p(.05):5.0f}/{p(.5):4.0f}/{p(.95):4.0f}  {100 * sum(x > 0 for x in nets) / n:6.0f}%  "
-                  f"{s800:11d}  {o800:9d}  {max(nets):9.0f}  {len(lv):10d}  {small:11d}")
+            print(f"{day}  {n * STEP / 3600:5.1f}  {e_inv / 1000:6.2f}  {sum(max(-x, 0) for x in nets) * w:8.0f}  "
+                  f"{sum(max(x, 0) for x in nets) * w:8.0f}  {sum(map(abs, nets)) / n:8.0f}  "
+                  f"{p(.05):5.0f}/{p(.5):4.0f}/{p(.95):4.0f}  {100 * sum(x < 0 for x in nets) / n:6.0f}%  "
+                  f"{s800:12d}  {o800:9d}  {min(nets):9.0f}  {len(lv):10d}  {small:11d}")
         else:
             print(f"{day}  keine Produktion")
         day += dt.timedelta(days=1)
