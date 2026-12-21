@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 class Config:
     grid_limit_w: float = 800        # harte Obergrenze Netzbetreiber (AMIS Out)
     safety_margin_w: float = 50      # Sicherheitsbereich unter der harten Grenze
-    target_feed_in_w: float = 0      # Regelziel Einspeisung (0 = Nulleinspeisung)
+    target_feed_in_w: float = 0      # Regelziel Einspeisung (0 = Nulleinspeisung, negativ = so viel Bezug)
     inverter_min_w: float = 100
     inverter_max_w: float = 1600
     ramp_up_w_per_step: float = 200

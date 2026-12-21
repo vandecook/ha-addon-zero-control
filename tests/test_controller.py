@@ -103,3 +103,12 @@ def test_step_never_allows_feed_in_above_hard_limit():
         if new > prev:  # Anhebung: Worst Case = WR springt sofort auf neues Limit
             worst = max(net, 0) + (new - inv)
             assert worst <= c.grid_limit_w - c.safety_margin_w + 1e-6
+
+
+def test_negative_target_keeps_grid_import():
+    # Ziel -50 W: Last 600 W (WR 600, Saldo 0) -> Limit 550 W, sofort runter
+    c = Config(target_feed_in_w=-50, ramp_up_delay_s=0)
+    d = decide(Measurements(0, 0, 600), c, 600, 999)
+    assert d.limit_w == 550 and d.reason.startswith("runter")
+    # ungeregelter WR wird abgezogen
+    assert decide(Measurements(0, 0, 500, 100), c, 900, 999).limit_w == 450
