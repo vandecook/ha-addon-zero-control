@@ -37,6 +37,15 @@ def test_emergency_brake():
     assert d.limit_w <= 1500 - (900 - 750)
 
 
+def test_emergency_brake_uses_net():
+    # Out 1217 W auf einer Phase, gleichzeitig 1286 W Bezug: Saldo -69 W -> keine Notbremse
+    d = decide(Measurements(1217, 1286, 1071, 25), ZERO, 1466, 999)
+    assert not d.reason.startswith("NOTBREMSE")
+    # Saldo 1205 W über 800 W -> Notbremse um die Überschreitung
+    d = decide(Measurements(1286, 81, 1508, 26), ZERO, 1600, 999)
+    assert d.reason.startswith("NOTBREMSE") and d.limit_w <= 1600 - (1205 - 0)
+
+
 def test_clamped_to_min():
     d = decide(Measurements(0, 0, 0), Config(grid_limit_w=0, safety_margin_w=0), 500, 99)
     assert d.limit_w == 100
