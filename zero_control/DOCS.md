@@ -24,6 +24,19 @@ Phasengrenzen ab (Pumpe an, Pumpe aus, Verdichter-Stopp) und speichert je Phase
 - Kein Einfluss auf Schätzung oder Regelung (nur Statistik). Leere Felder = aus.
 - Der COP enthält alles, was der Stromzähler misst (bei der LWZ inkl. Lüftung).
 
+## Warmwasser: Diagramme
+
+Im Abschnitt **Warmwasser-Aufbereitung** zeigen zwei Diagramme den Verlauf einer Phase:
+
+- **Temperatur:** Speichertemperatur seit Pumpe-an, Soll und Abschaltschwelle, WP-Leistung
+  (rechte Achse) und Marken für Vorwarnung, Schwelle erreicht, Pumpe aus und Verdichter-Stopp.
+  Während einer Phase kommt die gestrichelte Hochrechnung bis zur Abschaltschwelle dazu.
+- **Prognose:** das vorhergesagte Pumpe-aus über der Zeit. Bei abgeschlossenen Phasen ist das
+  tatsächliche Ende eingezeichnet; der Abstand an der Marke „1 min vorher“ ist der Fehler aus der Tabelle.
+
+Ohne laufende Phase erscheint die letzte. Ein Klick auf eine Zeile der Phasentabelle zeigt deren
+Kurve; die Kurven werden alle 30 s ausgedünnt mit der Phase gespeichert (ältere Phasen haben keine).
+
 ## Vorwarnung Warmwasser-Ende
 
 Unter **Netz-Limit & Regelung → Vorwarnung Warmwasser-Ende**. Erwartet der Warmwasser-Schätzer
