@@ -77,7 +77,9 @@
       <select id="limit_mode"><option value="mqtt">MQTT (OpenDTU-OnBattery)</option><option value="entity">HA-Entität (number)</option></select></label>
     <label>MQTT-Topic<input id="mqtt_topic"></label>
     <label>Limit-Entität<input id="limit_entity" list="ents"></label>
+    <label>Nur senden, wenn WR online (optional)<input id="inverter_online_entity" list="ents" placeholder="leer = immer senden"></label>
   </div>
+  <p><small>Online-Entität, z. B. OpenDTU <code>binary_sensor.…_reachable</code>: Das Limit wird nur gesendet, solange sie „on“ ist (unbekannt/unavailable = nicht senden). Kommt der WR wieder online, wird das aktuelle Limit sofort neu gesendet, weil ein nicht-persistentes Limit beim Abschalten verloren geht.</small></p>
 </section>
 
 <section>
@@ -190,7 +192,7 @@
 // Relative Pfade, damit es hinter dem Ingress-Präfix funktioniert.
 const LISTS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states", "ww_entities_power"];
 const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","ww_interval_s", "hk_interval_s","ww_reduce_pct","ww_warn_lead_s","ww_warn_max_s","ww_warn_rest_w"];
-const TEXTS = ["mqtt_topic","limit_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_defrost","hk_entity_last_run","ww_entity_heat","ww_entity_el"];
+const TEXTS = ["mqtt_topic","limit_entity","inverter_online_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_defrost","hk_entity_last_run","ww_entity_heat","ww_entity_el"];
 let lists = {}, names = {};
 
 const $ = id => document.getElementById(id);
@@ -249,7 +251,7 @@ async function refresh() {
     b.className = "banner " + (s.dry_run ? "dry" : "live");
     b.textContent = s.dry_run ? "Dry-Run: es wird nichts am Wechselrichter geändert" : "LIVE: WR-Limit wird gesetzt";
     const f = (v, u="W") => v == null ? "–" : Math.round(v) + " " + u;
-    $("st_wr").textContent = f(s.inverter_ac_w);
+    $("st_wr").textContent = s.inverter_online === false ? "offline" : f(s.inverter_ac_w);
     $("st_wru").textContent = f(s.inverter_unc_w);
     $("st_wrl").textContent = f(s.limit_w);
     $("live").innerHTML = [
@@ -371,6 +373,7 @@ function drawRG() {
   P.forEach((p, i) => {
     const nx = i + 1 < P.length && P[i + 1][0] - p[0] <= gap ? P[i + 1][0] : p[0] + 5;
     if (p[7] & 1) g += `<rect x="${x(p[0])}" y="${T}" width="${Math.max(x(nx) - x(p[0]), 1)}" height="${H - T - B}" fill="#8e24aa" opacity=".15"/>`;
+    if (p[7] & 8) g += `<rect x="${x(p[0])}" y="${T}" width="${Math.max(x(nx) - x(p[0]), 1)}" height="${H - T - B}" fill="#607d8b" opacity=".18"/>`;
     if (p[7] & 4) g += `<rect x="${x(p[0])}" y="${T}" width="${Math.max(x(nx) - x(p[0]), 1)}" height="${H - T - B}" fill="#888" opacity=".25"/>`;
     if (p[7] & 2) g += `<line x1="${x(p[0])}" x2="${x(p[0])}" y1="${T}" y2="${H - B}" stroke="#e53935" stroke-width="1.5"/>`;
   });
@@ -383,7 +386,7 @@ function drawRG() {
   svg.innerHTML = g + `<line id="rg_cur" y1="${T}" y2="${H - B}" stroke="currentColor" stroke-opacity=".5" style="display:none"/>`;
   $("rg_lg").innerHTML = [["#fb8c00", "", "Einspeisung (über 0)"], ["#e53935", "", "Bezug (unter 0)"], ["#03a9f4", "", "WR gesamt"], ["#03a9f4", "dashed", "WR-Limit"],
     ["#9e9e9e", "", "Hauslast"], ["#8e24aa", "dotted", "Wärmepumpe"]].map(([c, s, t]) => `<span><i style="border-color:${c}${s ? ";border-top-style:" + s : ""}"></i>${t}</span>`).join("") +
-    `<span><i style="border-top:8px solid #8e24aa;opacity:.3"></i>WP-Vorwarnung aktiv</span><span><i style="border-color:#e53935;width:2px;height:10px;border-top:0;border-left:2px solid #e53935"></i>Notbremse</span><span><i style="border-top:8px solid #888;opacity:.4"></i>Fail-safe</span>`;
+    `<span><i style="border-top:8px solid #8e24aa;opacity:.3"></i>WP-Vorwarnung aktiv</span><span><i style="border-color:#e53935;width:2px;height:10px;border-top:0;border-left:2px solid #e53935"></i>Notbremse</span><span><i style="border-top:8px solid #888;opacity:.4"></i>Fail-safe</span><span><i style="border-top:8px solid #607d8b;opacity:.4"></i>WR offline (nicht gesendet)</span>`;
 }
 function median(a) { if (!a.length) return 5; const s = [...a].sort((p, q) => p - q); return s[Math.floor(s.length / 2)]; }
 function rgHover(ev) {
@@ -398,7 +401,7 @@ function rgHover(ev) {
   const f = v => v == null ? "–" : v + " W", fl = best[7];
   $("rg_tip").textContent = new Date(best[0] * 1000).toLocaleTimeString() + (best[1] != null && best[1] < 0 ? " · Bezug " + f(-best[1]) : " · Einspeisung " + f(best[1])) + " · Limit " + f(best[2]) +
     " · WR " + f(best[3] == null ? null : best[3] + (best[4] || 0)) + " (geregelt " + f(best[3]) + ") · Hauslast " + f(best[5]) + " · WP " + f(best[6]) +
-    (fl & 1 ? " · Vorwarnung" : "") + (fl & 2 ? " · NOTBREMSE" : "") + (fl & 4 ? " · Fail-safe" : "");
+    (fl & 1 ? " · Vorwarnung" : "") + (fl & 2 ? " · NOTBREMSE" : "") + (fl & 4 ? " · Fail-safe" : "") + (fl & 8 ? " · WR offline" : "");
 }
 
 // ---------- Warmwasser-Diagramme ----------
