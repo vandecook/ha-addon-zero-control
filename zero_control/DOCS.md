@@ -18,6 +18,7 @@ das Limit nur, wenn sie „on“ ist; „off“, „unavailable“ oder unbekann
 „nicht gesendet (WR offline)“, im Diagramm blaugrau hinterlegt). Kommt der WR wieder online, wird
 das aktuelle Limit sofort neu gesendet, auch ohne Änderung, weil `limit_nonpersistent_absolute`
 beim Abschalten auf den persistenten Wert zurückfällt. Leer = wie bisher immer senden.
+Die Kachel **WR erreichbar** im Live-Status zeigt „ja“ (grün), „nein“ (rot) oder „nicht geprüft“.
 
 ## Ziel-Einspeisung
 
@@ -29,7 +30,7 @@ Leistung an Eigenverbrauch der PV, solange die Sonne mehr liefern könnte.
 ## Live-Diagramm der Regelung
 
 Unter **Live-Status → Verlauf der Regelung** (10, 30 oder 60 min, alle 5 s aktualisiert):
-Netzleistung aus dem Saldo (über 0 orange = Einspeisung, unter 0 rot = Bezug), WR gesamt (geregelt + ungeregelt), WR-Limit, Hauslast und
+Netzleistung aus dem Saldo (über 0 rot = Bezug, unter 0 orange = Einspeisung; Netzgrenze daher bei −800 W), WR gesamt (geregelt + ungeregelt), WR-Limit, Hauslast und
 WP-Leistung, dazu Netzgrenze und Ziel. Lila hinterlegt = WP-Vorwarnung aktiv, rote Striche =
 Notbremse, grau = Fail-safe (AMIS-Messwert fehlt). Mit der Maus zeigt die Zeile darunter die Werte
 des Regeltakts. Der Verlauf liegt nur im Speicher (höchstens 60 min) und ist nach einem Neustart

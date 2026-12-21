@@ -182,7 +182,7 @@ def test_inverter_online_optional(monkeypatch):
         monkeypatch.setattr(main, "get_state", lambda e, st=st: st)
         assert main.inverter_online(o) is exp
     assert main.validate(o)["inverter_online_entity"] == "binary_sensor.hms_1600_reachable"
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="'kein entity'"):
         main.validate(dict(o, inverter_online_entity="kein entity"))
 
 
