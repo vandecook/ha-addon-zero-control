@@ -27,6 +27,12 @@ so viel Bezug als Reserve (z. B. −50 W), damit Lastsprünge nach unten seltene
 einspeisen. Bereich −1000 … Netz-Limit minus Sicherheitsbereich. Der Wert kostet etwa diese
 Leistung an Eigenverbrauch der PV, solange die Sonne mehr liefern könnte.
 
+## Vorzeichen der Netzleistung
+
+Live-Status, Diagramm, `api/history` (Spalte `grid_w`) und Log zeigen das Netz-Saldo AMIS In − Out:
+**Bezug positiv, Einspeisung negativ**. Nur die Einstellung *Ziel-Einspeisung* zählt, wie ihr Name sagt,
+Einspeisung positiv.
+
 ## Live-Diagramm der Regelung
 
 Unter **Live-Status → Verlauf der Regelung** (10, 30 oder 60 min, alle 5 s aktualisiert):

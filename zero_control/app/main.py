@@ -122,7 +122,7 @@ hk_status = {"enabled": False, "msg": "startet ..."}
 # Verlauf der Regelung für das Live-Diagramm (nur im Speicher, nach Neustart leer)
 HIST_S = 3600
 HIST_FLAG_WARN, HIST_FLAG_BRAKE, HIST_FLAG_FAILSAFE, HIST_FLAG_OFFLINE = 1, 2, 4, 8
-reg_hist = deque(maxlen=4000)   # [ts, Einspeisung netto, Limit, WR geregelt, WR ungeregelt, Hauslast, WP, Flags]
+reg_hist = deque(maxlen=4000)   # [ts, Netz-Saldo (Bezug +, Einspeisung −), Limit, WR geregelt, WR ungeregelt, Hauslast, WP, Flags]
 _entity_cache = {"ts": 0, "data": []}
 
 
@@ -255,7 +255,7 @@ def history(raw_path: str):
         pts = [p for p in reg_hist if now - p[0] <= mins * 60]
     return 200, {"now": now, "min": mins, "grid_limit_w": o["grid_limit_w"],
                  "ceiling_w": min(o["target_feed_in_w"], o["grid_limit_w"] - o["safety_margin_w"]),
-                 "cols": ["ts", "net_out_w", "limit_w", "inverter_ac_w", "inverter_unc_w", "house_load_w", "wp_w", "flags"],
+                 "cols": ["ts", "grid_w", "limit_w", "inverter_ac_w", "inverter_unc_w", "house_load_w", "wp_w", "flags"],
                  "pts": pts}
 
 
@@ -345,7 +345,7 @@ def control_loop() -> None:
         if new != int(prev) and not online:
             msg += f" – {new} W nicht gesendet (WR offline)"
         if should_send(new, prev, online, came_online):
-            print(f"{d.reason}: {int(prev)} -> {new} W | Netto-Out {d.net_out_w:.0f} W, "
+            print(f"{d.reason}: {int(prev)} -> {new} W | Netz {d.grid_w:+.0f} W (Bezug +), "
                   f"Hauslast {d.house_load_w:.0f} W, beobachtet {observed}"
                   + (" | WR wieder online, Limit neu gesendet" if came_online else ""), flush=True)
             try:
@@ -358,13 +358,13 @@ def control_loop() -> None:
             status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=prev,
                           grid_out_w=grid_out, grid_in_w=grid_in, inverter_w=inv + unc,
                           inverter_ac_w=inv, inverter_unc_w=unc,
-                          house_load_w=d.house_load_w, net_out_w=d.net_out_w,
+                          house_load_w=d.house_load_w, grid_w=d.grid_w,
                           ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed,
                           ww_announced_drop_w=drop, ww_cut_w=round(drop * cfg.ww_reduce_pct / 100),
                           inverter_online=online, inverter_online_checked=bool(o["inverter_online_entity"]))
             flags = ((HIST_FLAG_WARN if drop > 0 else 0) | (HIST_FLAG_BRAKE if d.reason.startswith("NOTBREMSE") else 0)
                      | (0 if online else HIST_FLAG_OFFLINE))
-            record_hist(time.time(), d.net_out_w, prev, inv, unc, d.house_load_w, flags)
+            record_hist(time.time(), d.grid_w, prev, inv, unc, d.house_load_w, flags)
         time.sleep(o["interval_s"])
 
 

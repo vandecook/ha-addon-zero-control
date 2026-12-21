@@ -260,8 +260,8 @@ async function refresh() {
     $("st_wru").textContent = f(s.inverter_unc_w);
     $("st_wrl").textContent = f(s.limit_w);
     $("live").innerHTML = [
-      s.net_out_w != null && s.net_out_w < 0 ? ["Bezug", f(-s.net_out_w)] : ["Einspeisung", f(s.net_out_w)], ["Hauslast", f(s.house_load_w)],
-      s.ceiling_w != null && s.ceiling_w < 0 ? ["Ziel-Bezug", f(-s.ceiling_w)] : ["Ziel-Einspeisung", f(s.ceiling_w)],
+      ["Netz (Bezug +, Einspeisung −)", f(s.grid_w)], ["Hauslast", f(s.house_load_w)],
+      ["Ziel Netz", f(s.ceiling_w == null ? null : -s.ceiling_w)],
       ["WP-Vorwarnung", s.ww_announced_drop_w ? "−" + f(s.ww_cut_w) + " von " + f(s.ww_announced_drop_w) : "–"]].map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join("");
     $("reason").textContent = (s.msg || "") + (s.ts ? " · " + new Date(s.ts * 1000).toLocaleTimeString() : "");
     $("observed").innerHTML = Object.entries(s.observed || {}).map(([k, v]) =>
@@ -350,8 +350,8 @@ function drawRG() {
   const P = h.pts, W = 860, H = 260, L = 50, R = 12, T = 8, B = 22;
   const t1 = h.now, t0 = t1 - h.min * 60, x = t => L + (t - t0) / (t1 - t0) * (W - L - R);
   const tot = p => p[3] == null ? null : p[3] + (p[4] || 0);
-  // Netzleistung im Diagramm: Bezug positiv, Einspeisung negativ (API liefert Einspeisung positiv)
-  const grid = p => p[1] == null ? null : -p[1], gLim = -h.grid_limit_w, gZiel = -h.ceiling_w;
+  // Netzleistung: Bezug positiv, Einspeisung negativ (API liefert den Saldo schon so)
+  const grid = p => p[1], gLim = -h.grid_limit_w, gZiel = -h.ceiling_w;
   const vals = [gLim, gZiel, 0];
   P.forEach(p => vals.push(grid(p), p[2], tot(p), p[5], p[6]));
   const v = vals.filter(q => q != null);
@@ -406,7 +406,7 @@ function rgHover(ev) {
   if (!best || Math.abs(best[0] - t) > g.gap) return rgHover(null);
   cur.setAttribute("x1", g.x(best[0])); cur.setAttribute("x2", g.x(best[0])); cur.style.display = "";
   const f = v => v == null ? "–" : v + " W", fl = best[7];
-  $("rg_tip").textContent = new Date(best[0] * 1000).toLocaleTimeString() + (best[1] != null && best[1] < 0 ? " · Bezug " + f(-best[1]) : " · Einspeisung " + f(best[1])) + " · Limit " + f(best[2]) +
+  $("rg_tip").textContent = new Date(best[0] * 1000).toLocaleTimeString() +  " · Netz " + f(best[1]) + " · Limit " + f(best[2]) +
     " · WR " + f(best[3] == null ? null : best[3] + (best[4] || 0)) + " (geregelt " + f(best[3]) + ") · Hauslast " + f(best[5]) + " · WP " + f(best[6]) +
     (fl & 1 ? " · Vorwarnung" : "") + (fl & 2 ? " · NOTBREMSE" : "") + (fl & 4 ? " · Fail-safe" : "") + (fl & 8 ? " · WR offline" : "");
 }

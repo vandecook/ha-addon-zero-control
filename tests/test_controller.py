@@ -46,6 +46,12 @@ def test_emergency_brake_uses_net():
     assert d.reason.startswith("NOTBREMSE") and d.limit_w <= 1600 - (1205 - 0)
 
 
+def test_grid_w_is_import_positive():
+    # 300 W Einspeisung -> Saldo -300 W; 200 W Bezug -> Saldo +200 W
+    assert decide(Measurements(300, 0, 900), ZERO, 900, 999).grid_w == -300
+    assert decide(Measurements(0, 200, 300), ZERO, 300, 999).grid_w == 200
+
+
 def test_clamped_to_min():
     d = decide(Measurements(0, 0, 0), Config(grid_limit_w=0, safety_margin_w=0), 500, 99)
     assert d.limit_w == 100
