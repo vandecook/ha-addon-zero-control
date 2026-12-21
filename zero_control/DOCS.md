@@ -10,6 +10,15 @@ zusätzlich einen Warmwasser-Schätzer. Konfiguration über die Weboberfläche (
 2. Diese URL hinzufügen: `https://github.com/vandecook/ha-addon-zero-control`
 3. **Nulleinspeisung Plus** installieren und starten.
 
+## Nur senden, wenn der WR online ist (optional)
+
+Unter **Betrieb → Nur senden, wenn WR online**: eine Entität, die „on“ ist, solange der WR
+erreichbar ist (z. B. OpenDTU `binary_sensor.…_reachable`). Ist sie gesetzt, sendet das Add-on
+das Limit nur, wenn sie „on“ ist; „off“, „unavailable“ oder unbekannt = nicht senden (Meldung
+„nicht gesendet (WR offline)“, im Diagramm blaugrau hinterlegt). Kommt der WR wieder online, wird
+das aktuelle Limit sofort neu gesendet, auch ohne Änderung, weil `limit_nonpersistent_absolute`
+beim Abschalten auf den persistenten Wert zurückfällt. Leer = wie bisher immer senden.
+
 ## Ziel-Einspeisung
 
 Unter **Netz-Limit & Regelung**: 0 = Nulleinspeisung, positiv = so viel Einspeisung, negativ =

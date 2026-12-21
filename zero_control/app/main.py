@@ -63,6 +63,8 @@ DEFAULTS = {
     "limit_mode": "mqtt",
     "mqtt_topic": "solar_main/powerlimiter/cmd/upper_power_limit",
     "limit_entity": "number.dynamic_power_limiter_total_upper_power_limit",
+    # optional: Limit nur senden, wenn diese Entität "on" ist (z. B. OpenDTU binary_sensor ..._reachable); leer = immer
+    "inverter_online_entity": "",
     "sensor_grid_out": "sensor.amis_main_active_power_out",
     "sensor_grid_in": "sensor.amis_main_active_power_in",
     "sensor_inverter_ac": ["sensor.hoymiles_1600_4t_power"],
@@ -109,7 +111,7 @@ NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w
 ENTITY_KEYS = ["sensor_grid_out", "sensor_grid_in", "limit_entity", "ww_entity_temp", "ww_entity_soll",
                "ww_entity_pump", "ww_entity_comp"]
 HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_defrost", "hk_entity_last_run"]   # optional, leer erlaubt
-OPT_ENTITY_KEYS = HK_ENTITY_KEYS + ["ww_entity_heat", "ww_entity_el"]
+OPT_ENTITY_KEYS = HK_ENTITY_KEYS + ["ww_entity_heat", "ww_entity_el", "inverter_online_entity"]
 LIST_KEYS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states",
              "ww_entities_power"]
 
@@ -119,7 +121,7 @@ ww_status = {"enabled": False, "msg": "startet ..."}
 hk_status = {"enabled": False, "msg": "startet ..."}
 # Verlauf der Regelung für das Live-Diagramm (nur im Speicher, nach Neustart leer)
 HIST_S = 3600
-HIST_FLAG_WARN, HIST_FLAG_BRAKE, HIST_FLAG_FAILSAFE = 1, 2, 4
+HIST_FLAG_WARN, HIST_FLAG_BRAKE, HIST_FLAG_FAILSAFE, HIST_FLAG_OFFLINE = 1, 2, 4, 8
 reg_hist = deque(maxlen=4000)   # [ts, Einspeisung netto, Limit, WR geregelt, WR ungeregelt, Hauslast, WP, Flags]
 _entity_cache = {"ts": 0, "data": []}
 
@@ -279,8 +281,25 @@ def ww_announced(o: dict, now: float, state: dict) -> bool:
     return now - state["since"] <= o["ww_warn_max_s"]
 
 
+ONLINE_STATES, OFFLINE_STATES = ("on", "true", "online", "1"), ("off", "false", "offline", "0")
+
+
+def inverter_online(o: dict):
+    """True/False laut inverter_online_entity; leer = immer True. Unbekannt/unavailable = False (nicht senden)."""
+    e = o.get("inverter_online_entity") or ""
+    if not e:
+        return True
+    return str(get_state(e)).lower() in ONLINE_STATES
+
+
+def should_send(new: int, prev: float, online: bool, came_online: bool) -> bool:
+    """Limit senden? Nur online; nach dem Wiederkommen einmal auch ohne Änderung (nicht-persistentes Limit
+    fällt beim Ausschalten des WR auf den persistenten Wert zurück)."""
+    return online and (new != int(prev) or came_online)
+
+
 def control_loop() -> None:
-    prev, last_change, warn_state = None, 0.0, {}
+    prev, last_change, warn_state, was_online = None, 0.0, {}, False
     while True:
         o = load_config()
         cfg = Config(o["grid_limit_w"], o["safety_margin_w"], o["target_feed_in_w"],
@@ -292,9 +311,11 @@ def control_loop() -> None:
         # WR nachts/offline "unavailable" = 0 W (kein Fail-safe)
         inv = sum(get_w(e) or 0.0 for e in o["sensor_inverter_ac"])
         unc = sum(get_w(e) or 0.0 for e in o["sensor_inverter_uncontrolled"])
+        online = inverter_online(o)
+        came_online, was_online = online and not was_online, online
         if grid_out is None or grid_in is None:
-            msg = "Messwert AMIS fehlt -> Fail-safe Minimum"
-            if prev != cfg.inverter_min_w and not o["dry_run"]:
+            msg = "Messwert AMIS fehlt -> Fail-safe Minimum" + ("" if online else " (WR offline, nicht gesendet)")
+            if should_send(int(cfg.inverter_min_w), prev, online, came_online) and not o["dry_run"]:
                 try:
                     set_limit(o, int(cfg.inverter_min_w))
                 except requests.RequestException as e:
@@ -302,7 +323,9 @@ def control_loop() -> None:
             prev, last_change = float(cfg.inverter_min_w), time.time()
             with lock:
                 status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=prev)
-                record_hist(time.time(), None, prev, inv, unc, None, HIST_FLAG_FAILSAFE)
+                status.update(inverter_online=online)
+                record_hist(time.time(), None, prev, inv, unc, None,
+                            HIST_FLAG_FAILSAFE | (0 if online else HIST_FLAG_OFFLINE))
             time.sleep(o["interval_s"])
             continue
         observed = {e: get_w(e) for e in o["sensors_observed_loads"]}
@@ -318,9 +341,12 @@ def control_loop() -> None:
                    time.time() - last_change)
         new = int(round(d.limit_w))
         msg = d.reason
-        if new != int(prev):
+        if new != int(prev) and not online:
+            msg += f" – {new} W nicht gesendet (WR offline)"
+        if should_send(new, prev, online, came_online):
             print(f"{d.reason}: {int(prev)} -> {new} W | Netto-Out {d.net_out_w:.0f} W, "
-                  f"Hauslast {d.house_load_w:.0f} W, beobachtet {observed}", flush=True)
+                  f"Hauslast {d.house_load_w:.0f} W, beobachtet {observed}"
+                  + (" | WR wieder online, Limit neu gesendet" if came_online else ""), flush=True)
             try:
                 if not o["dry_run"]:
                     set_limit(o, new)
@@ -333,8 +359,10 @@ def control_loop() -> None:
                           inverter_ac_w=inv, inverter_unc_w=unc,
                           house_load_w=d.house_load_w, net_out_w=d.net_out_w,
                           ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed,
-                          ww_announced_drop_w=drop, ww_cut_w=round(drop * cfg.ww_reduce_pct / 100))
-            flags = (HIST_FLAG_WARN if drop > 0 else 0) | (HIST_FLAG_BRAKE if d.reason.startswith("NOTBREMSE") else 0)
+                          ww_announced_drop_w=drop, ww_cut_w=round(drop * cfg.ww_reduce_pct / 100),
+                          inverter_online=online)
+            flags = ((HIST_FLAG_WARN if drop > 0 else 0) | (HIST_FLAG_BRAKE if d.reason.startswith("NOTBREMSE") else 0)
+                     | (0 if online else HIST_FLAG_OFFLINE))
             record_hist(time.time(), d.net_out_w, prev, inv, unc, d.house_load_w, flags)
         time.sleep(o["interval_s"])
 

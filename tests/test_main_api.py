@@ -173,3 +173,21 @@ def test_history_keeps_last_hour_and_filters_by_minutes(monkeypatch):
                                  main.DEFAULTS["grid_limit_w"] - main.DEFAULTS["safety_margin_w"])
     assert main.history("/api/history?min=abc")[0] == 400
     assert main.history("/api/history?min=999")[1]["min"] == 60
+
+
+def test_inverter_online_optional(monkeypatch):
+    assert main.inverter_online(dict(main.DEFAULTS)) is True                     # leer = immer senden
+    o = dict(main.DEFAULTS, inverter_online_entity="binary_sensor.hms_1600_reachable")
+    for st, exp in (("on", True), ("off", False), ("unavailable", False), ("?", False)):
+        monkeypatch.setattr(main, "get_state", lambda e, st=st: st)
+        assert main.inverter_online(o) is exp
+    assert main.validate(o)["inverter_online_entity"] == "binary_sensor.hms_1600_reachable"
+    with pytest.raises(ValueError):
+        main.validate(dict(o, inverter_online_entity="kein entity"))
+
+
+def test_should_send_only_online_and_resends_after_reconnect():
+    assert main.should_send(500, 400.0, True, False)
+    assert not main.should_send(500, 400.0, False, False)       # offline: nicht senden
+    assert not main.should_send(400, 400.0, True, False)        # unverändert
+    assert main.should_send(400, 400.0, True, True)             # wieder online: neu senden
