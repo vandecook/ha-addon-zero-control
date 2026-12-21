@@ -30,7 +30,7 @@ Leistung an Eigenverbrauch der PV, solange die Sonne mehr liefern könnte.
 ## Live-Diagramm der Regelung
 
 Unter **Live-Status → Verlauf der Regelung** (10, 30 oder 60 min, alle 5 s aktualisiert):
-Netzleistung aus dem Saldo (über 0 orange = Einspeisung, unter 0 rot = Bezug), WR gesamt (geregelt + ungeregelt), WR-Limit, Hauslast und
+Netzleistung aus dem Saldo (über 0 rot = Bezug, unter 0 orange = Einspeisung; Netzgrenze daher bei −800 W), WR gesamt (geregelt + ungeregelt), WR-Limit, Hauslast und
 WP-Leistung, dazu Netzgrenze und Ziel. Lila hinterlegt = WP-Vorwarnung aktiv, rote Striche =
 Notbremse, grau = Fail-safe (AMIS-Messwert fehlt). Mit der Maus zeigt die Zeile darunter die Werte
 des Regeltakts. Der Verlauf liegt nur im Speicher (höchstens 60 min) und ist nach einem Neustart
