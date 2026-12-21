@@ -24,6 +24,11 @@ class ObsConfig:
     # Überlauf: Pumpe läuft nach Erreichen von Soll + stop_k noch weiter (Messung Dez. 2026: ~45-110 s).
     overrun_default_s: float = 40   # gilt, bis >= 3 Phasen gemessen sind
     overrun_max_s: float = 240
+    # Vorwarnung: kommt Pumpe-aus systematisch früher als 1 min vorher prognostiziert, wird der Vorlauf
+    # um diese Verspätung verlängert (Median "Fehler 1 min vorher" der letzten Phasen, nur verlängern).
+    warn_bias_min_n: int = 3        # darunter keine Korrektur
+    warn_bias_window: int = 10      # so viele letzte Phasen
+    warn_bias_max_s: float = 180
     # Energiezähler (z. B. heat-pump-performance: berechnete Wärme, elektrische Energie), optional
     counter_max_age_s: float = 120  # älterer Zählerstand gilt an einer Phasengrenze als unbekannt
     counter_max_step_kwh: float = 30  # größerer Zuwachs je Phase = Zählersprung, wird verworfen
@@ -88,6 +93,23 @@ class WWObserver:
         if self.phase is not None:
             self._track_phase(ts, power_w)
 
+    def mark_warn(self, ts):
+        """Die Regelung hat wegen der Vorwarnung abgesenkt (erster Auslöser je Phase zählt).
+
+        Gilt für die laufende Phase oder, im Nachlauf, für die beendete Phase, die auf den Verdichter-Stopp wartet."""
+        tgt = self.phase if self.phase is not None else self.pending
+        if tgt is not None and tgt.get("warn_ts") is None:
+            tgt["warn_ts"] = round(ts)
+
+    @staticmethod
+    def _rate_warn(rec, stop_ts):
+        """Bewertung der Absenkung: s zwischen Auslöser und Leistungsabfall der WP (>0 = vorher, <0 = danach).
+
+        None = keine Absenkung ausgelöst."""
+        rec["comp_stop_ts"] = round(stop_ts)
+        w = rec.get("warn_ts")
+        rec["warn_lead_s"] = round(stop_ts - w) if w is not None else None
+
     def _update_comp(self, ts, comp_bin, power_w):
         if power_w is not None:
             on = power_w >= self.cfg.comp_on_w if not self.comp else power_w >= self.cfg.comp_off_w
@@ -103,6 +125,7 @@ class WWObserver:
                 tail = ts - self.pending.pop("_end")
                 if 0 <= tail <= self.cfg.tail_wait_s:
                     self.pending["tail_s"] = round(tail)
+                    self._rate_warn(self.pending, ts)
                     self._book_energy(self.pending, self.pending_c, self._read_counters(ts), "_tail")
                 self.pending = None
                 self.pending_c = None
@@ -180,6 +203,19 @@ class WWObserver:
         v = median(o) if len(o) >= 3 else self.cfg.overrun_default_s
         return min(max(v, 0.0), self.cfg.overrun_max_s)
 
+    def _warn_bias_samples(self):
+        return [p["pred_err_s"]["60"] for p in self.phases[-self.cfg.warn_bias_window:]
+                if (p.get("pred_err_s") or {}).get("60") is not None]
+
+    def warn_bias_s(self):
+        """Zusätzlicher Vorlauf der Vorwarnung (s): typische Verspätung der Prognose 1 min vor Pumpe-aus.
+
+        Die Prognosen selbst bleiben unkorrigiert, damit der gemessene Fehler nicht von der Korrektur abhängt."""
+        e = self._warn_bias_samples()
+        if len(e) < self.cfg.warn_bias_min_n:
+            return 0
+        return round(min(max(-median(e), 0.0), self.cfg.warn_bias_max_s))
+
     def _track_phase(self, ts, power_w):
         ph = self.phase
         if (ph["reach"] is None and self.T is not None and ph["soll"] is not None
@@ -243,7 +279,7 @@ class WWObserver:
                "p_mean_w": round(ph["p_sum"] / ph["p_n"]) if ph["p_n"] else None,
                "tail_s": None, "pred_err_s": errs,
                "overrun_s": round(overrun) if overrun is not None and overrun <= 600 else None,
-               "curve": curve}
+               "warn_ts": ph.get("warn_ts"), "curve": curve}
         c1 = self._read_counters(ts)
         self._book_energy(rec, ph.get("c0"), c1)
         if dead is not None and rate is not None:
@@ -256,6 +292,8 @@ class WWObserver:
             self.pending_c = c1
         else:
             rec["tail_s"] = 0                 # Verdichter war schon aus
+            off = self.comp_off_since
+            self._rate_warn(rec, off if off is not None and off >= ph["start"] else ts)
 
     # ---------------------------------------------------------------- Kurven
     def _curve(self, ph, step, end=None):
@@ -303,7 +341,17 @@ class WWObserver:
                 "tail_wwonly_n": len(self._tail_samples("WW-only")),
                 # Überlauf nach Erreichen der Abschaltschwelle; < 3 = Festwert
                 "overrun_s": round(self._overrun_est()), "overrun_n": len(self._overrun_samples()),
-                "phases": len(self.phases), **self._energy_stats()}
+                # Verlängerung des Vorwarn-Vorlaufs aus dem Fehler 1 min vorher; n < warn_bias_min_n = keine
+                "warn_bias_s": self.warn_bias_s(), "warn_bias_n": len(self._warn_bias_samples()),
+                "phases": len(self.phases), **self._energy_stats(), **self._warn_stats()}
+
+    def _warn_stats(self):
+        """Absenkung vor/nach dem Leistungsabfall der WP über die letzten bewerteten Phasen."""
+        ev = [p for p in self.phases[-30:] if "warn_lead_s" in p]
+        leads = [p["warn_lead_s"] for p in ev if p["warn_lead_s"] is not None]
+        return {"warn_eval_n": len(ev), "warn_before_n": sum(v > 0 for v in leads),
+                "warn_after_n": sum(v <= 0 for v in leads), "warn_none_n": len(ev) - len(leads),
+                "warn_lead_median_s": round(median(leads)) if leads else None}
 
     def _energy_stats(self):
         """Median Wärme / COP je Phase aus den Zählern (nur Statistik, keine Rückwirkung auf die Schätzung)."""

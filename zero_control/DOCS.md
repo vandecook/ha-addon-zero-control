@@ -49,6 +49,14 @@ sofort ab, ohne auf den nächsten Lastsprung zu warten:
 - Bis die WP aus ist, wird nicht angehoben; spätestens nach *Absenkung längstens* (120 s) gilt wieder
   die normale Regelung.
 - Wirkt nur bei aktiver Warmwasser-Beobachtung und frischer Schätzung.
+- Gelernte Verspätung: Kommt Pumpe-aus systematisch früher als 1 min vorher prognostiziert
+  (Spalte *Fehler 1 min vorher* negativ), verlängert sich die Restzeit um den Median dieser
+  Verspätung aus den letzten 10 Phasen (ab 3 Phasen, höchstens 180 s, nur verlängern). Angezeigt
+  als *Vorwarnung früher um*; die Vorwarnung-Marke im Diagramm nutzt den wirksamen Vorlauf.
+- Bewertung: Je Phase wird gespeichert, wann die Absenkung ausgelöst wurde und wann die
+  WP-Leistung tatsächlich abfiel (Verdichter-Stopp). Spalte *Absenkung*: „x s vorher“ (grün),
+  „x s danach“ oder „keine“ (rot); Kachel *Absenkung vor WP-Stopp* zählt die Treffer der letzten
+  30 Phasen. Im Diagramm vergangener Phasen zeigt die Vorwarnung-Marke den tatsächlichen Auslöser.
 
 Simulation über 91 Tage (Sept.–Dez. 2026): Die Vorwarnung muss mindestens etwa 15 s vor dem Stopp
 kommen (WR-Totzeit ~10 s); 50–100 % Senkung wirken praktisch gleich.

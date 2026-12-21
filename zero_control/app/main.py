@@ -229,6 +229,8 @@ def list_entities() -> list:
 def ww_announced(o: dict, now: float, state: dict) -> bool:
     """True, wenn der WW-Schätzer das Verdichter-Ende innerhalb von ww_warn_lead_s erwartet.
 
+    Der Vorlauf wächst um die gelernte Verspätung der Prognose (learned.warn_bias_s des Schätzers).
+
     Nur frische Schätzungen zählen; nach ww_warn_max_s ohne Abschaltung wird die Ankündigung
     ignoriert, bis der Schätzer sie zurücknimmt (state merkt sich den Beginn)."""
     if not (o["ww_warn_enabled"] and o["ww_enabled"]):
@@ -236,8 +238,9 @@ def ww_announced(o: dict, now: float, state: dict) -> bool:
         return False
     with lock:
         ts, run, rem = ww_status.get("ts"), ww_status.get("est_running"), ww_status.get("est_remaining_min")
+        bias = (ww_status.get("learned") or {}).get("warn_bias_s") or 0
     fresh = ts is not None and now - ts <= 3 * o["ww_interval_s"] + 10
-    active = bool(fresh and run and rem is not None and rem * 60 <= o["ww_warn_lead_s"])
+    active = bool(fresh and run and rem is not None and rem * 60 <= o["ww_warn_lead_s"] + bias)
     if not active:
         state["since"] = None
         return False
@@ -275,6 +278,8 @@ def control_loop() -> None:
         observed.update({e: get_state(e) for e in o["sensors_observed_states"]})
         drop = 0.0
         if ww_announced(o, time.time(), warn_state):
+            if ww_obs["obs"] is not None:          # Auslösezeit für die Bewertung vor/nach WP-Stopp
+                ww_obs["obs"].mark_warn(time.time())
             ps = [get_w(e) for e in o["ww_entities_power"]]
             wp = sum(p for p in ps if p is not None)
             drop = max(wp - o["ww_warn_rest_w"], 0.0)

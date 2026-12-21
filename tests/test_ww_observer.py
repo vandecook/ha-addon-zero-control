@@ -136,6 +136,69 @@ def test_overrun_default_used_without_history():
     assert o.learned()["overrun_s"] == ObsConfig().overrun_default_s and o.learned()["overrun_n"] == 0
 
 
+
+def _with_err60(errs):
+    o = WWObserver()
+    o.phases = [{"start": i, "pred_err_s": ({"60": e} if e is not None else {})} for i, e in enumerate(errs)]
+    return o
+
+
+def test_warn_bias_from_late_predictions():
+    o = _with_err60([-21, -5, -29, -34, -30, -38, -66, None])
+    L = o.learned()
+    assert L["warn_bias_n"] == 7 and L["warn_bias_s"] == 30
+
+
+def test_warn_bias_needs_three_phases_only_extends_and_is_capped():
+    assert _with_err60([-40, -50]).warn_bias_s() == 0                   # zu wenig Daten
+    assert _with_err60([20, 30, 25]).warn_bias_s() == 0                 # Prognose zu früh: nicht verkürzen
+    assert _with_err60([-900, -800, -700]).warn_bias_s() == ObsConfig().warn_bias_max_s
+    assert _with_err60([-90] * 10 + [0] * 10).warn_bias_s() == 0        # nur die letzten 10 Phasen zählen
+
+
+def test_warn_rated_before_compressor_stop_in_tail():
+    o = WWObserver()
+    run(o, 0, 300, 42.0, 0, False, True, 1200)                      # gemischt: Verdichter läuft schon
+    run(o, 300, 1500, 42.0, 10, True, True, 1300, dead_s=300)
+    o.mark_warn(1450)
+    o.mark_warn(1490)                                               # nur der erste Auslöser zählt
+    run(o, 1500, 1560, 46.0, 0, False, True, 1200)                  # 60 s Nachlauf
+    run(o, 1560, 1700, 46.0, 0, False, False, 40)
+    p = o.phases[0]
+    assert p["warn_ts"] == 1450 and p["comp_stop_ts"] == 1560 and p["warn_lead_s"] == 110
+
+
+def test_warn_in_tail_rated_after_and_missing_warn():
+    o = WWObserver()
+    run(o, 0, 600, 42.0, 0, False, False, 40)                       # WW-only: Verdichter stoppt mit der Pumpe
+    run(o, 600, 2100, 42.0, 10, True, True, 1300, dead_s=300)
+    run(o, 2100, 2200, 46.0, 0, False, False, 40)
+    o.mark_warn(2150)                                               # nach Phasenende ohne Nachlauf: ignoriert
+    p = o.phases[0]
+    assert p["warn_lead_s"] is None and p["comp_stop_ts"] == 2100
+    L = o.learned()
+    assert L["warn_eval_n"] == 1 and L["warn_none_n"] == 1 and L["warn_before_n"] == 0
+
+    o = WWObserver()
+    run(o, 0, 600, 42.0, 0, False, False, 40)
+    run(o, 600, 2100, 42.0, 10, True, True, 1300, dead_s=300)
+    o.mark_warn(2095)
+    run(o, 2100, 2200, 46.0, 0, False, False, 40)
+    assert o.phases[0]["warn_lead_s"] == 5
+
+
+def test_warn_after_stop_is_negative():
+    o = WWObserver()
+    run(o, 0, 300, 42.0, 0, False, True, 1200)
+    run(o, 300, 1500, 42.0, 10, True, True, 1300, dead_s=300)
+    run(o, 1500, 1560, 46.0, 0, False, True, 1200)
+    o.mark_warn(1500)                                               # im Nachlauf, Stopp bei 1560
+    run(o, 1560, 1700, 46.0, 0, False, False, 40)
+    assert o.phases[0]["warn_lead_s"] == 60
+    o.phases[0]["warn_lead_s"] = -12
+    L = o.learned()
+    assert L["warn_after_n"] == 1 and L["warn_lead_median_s"] == -12
+
 # ---------------------------------------------------------------- Energiezähler je Phase
 class Counters:
     """Gesamtzähler Wärme / Strom (kWh), integriert mit konstanter Leistung, 0.01 kWh Auflösung wie HPP."""
