@@ -2,6 +2,8 @@ import os
 import sys
 import types
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "zero_control", "app"))
 import main  # noqa: E402
 
@@ -91,3 +93,36 @@ def test_energy_counter_entities_are_optional():
         assert "ww_entity_heat" in str(e)
     else:
         raise AssertionError("ungültige Entity-ID muss abgelehnt werden")
+
+
+def test_ww_warning_settings_validated():
+    out = main.validate(dict(main.DEFAULTS))
+    assert out["ww_reduce_pct"] == 75 and out["ww_warn_enabled"] is True
+    with pytest.raises(ValueError):
+        main.validate(dict(main.DEFAULTS, ww_reduce_pct=120))
+    with pytest.raises(ValueError):
+        main.validate(dict(main.DEFAULTS, ww_warn_enabled="ja"))
+
+
+def test_ww_announced_only_for_fresh_estimate_within_lead(monkeypatch):
+    o = dict(main.DEFAULTS)
+    st = {}
+    monkeypatch.setitem(main.ww_status, "ts", 1000.0)
+    monkeypatch.setitem(main.ww_status, "est_running", True)
+    monkeypatch.setitem(main.ww_status, "est_remaining_min", 0.5)      # 30 s
+    assert main.ww_announced(o, 1001.0, st)
+    monkeypatch.setitem(main.ww_status, "est_remaining_min", 2.0)      # 120 s > 60 s Vorlauf
+    assert not main.ww_announced(o, 1002.0, st)
+    monkeypatch.setitem(main.ww_status, "est_remaining_min", 0.5)
+    assert not main.ww_announced(o, 2000.0, st)                        # Schätzung veraltet
+    assert not main.ww_announced(dict(o, ww_warn_enabled=False), 1001.0, st)
+
+
+def test_ww_announced_gives_up_after_max_duration(monkeypatch):
+    o = dict(main.DEFAULTS, ww_warn_max_s=120)
+    st = {}
+    monkeypatch.setitem(main.ww_status, "est_running", True)
+    monkeypatch.setitem(main.ww_status, "est_remaining_min", 0.2)
+    for t, exp in ((0, True), (100, True), (130, False)):
+        monkeypatch.setitem(main.ww_status, "ts", float(t))
+        assert main.ww_announced(o, float(t), st) is exp

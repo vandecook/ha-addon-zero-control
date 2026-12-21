@@ -71,6 +71,24 @@ def test_uncontrolled_inverter_is_subtracted():
     assert decide(m, ZERO, 500, 0).limit_w == 200
 
 
+def test_announced_wp_stop_cuts_weighted_share():
+    # Last 1500 W (davon WP 1300 W), WR deckt sie, keine Einspeisung; WP-Abschaltung angekündigt
+    m = Measurements(0, 0, 1500, announced_drop_w=1300)
+    d = decide(m, Config(ww_reduce_pct=75), 1500, 0)
+    assert d.limit_w == 1500 - 0.75 * 1300
+    assert "angekündigt" in d.reason
+    assert decide(m, Config(ww_reduce_pct=100), 1500, 0).limit_w == 200
+    assert decide(m, Config(ww_reduce_pct=0), 1500, 99).limit_w == 1500
+
+
+def test_announced_wp_stop_blocks_ramp_up():
+    # Bezug 400 W würde anheben, aber die WP schaltet gleich ab: Limit halten
+    m = Measurements(0, 400, 600, announced_drop_w=100)
+    d = decide(m, Config(ww_reduce_pct=75, ramp_up_delay_s=0), 600, 99)
+    assert d.limit_w == 600
+    assert d.reason.startswith("halten")
+
+
 def test_step_never_allows_feed_in_above_hard_limit():
     import random
     rnd = random.Random(1)

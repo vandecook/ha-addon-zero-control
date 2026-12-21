@@ -11,6 +11,7 @@ class Config:
     inverter_max_w: float = 1600
     ramp_up_w_per_step: float = 200
     ramp_up_delay_s: float = 10
+    ww_reduce_pct: float = 75        # bei angekündigter WP-Abschaltung: Senkung um diesen Anteil der WP-Leistung
 
 
 @dataclass
@@ -20,6 +21,7 @@ class Measurements:
     inverter_ac_w: float             # AC-Leistung der geregelten WR (HMS-1600)
     uncontrolled_ac_w: float = 0.0   # AC-Leistung ungeregelter WR (HMS-400), nur Bilanz
     observed_loads_w: dict = field(default_factory=dict)  # WP, Klima ... (nur Beobachtung)
+    announced_drop_w: float = 0.0    # WP-Leistung, die laut WW-Schätzer gleich wegfällt (0 = keine Ankündigung)
 
 
 @dataclass
@@ -42,8 +44,11 @@ def decide(m: Measurements, cfg: Config, prev_limit_w: float,
     load = house_load(m)
     # Regelziel, aber nie über (harte Grenze - Sicherheitsbereich)
     ceiling = min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w)
+    # Angekündigte WP-Abschaltung: so rechnen, als wäre der gewichtete WP-Anteil schon weg
+    announced = m.announced_drop_w > 0
+    cut = min(max(cfg.ww_reduce_pct, 0.0), 100.0) / 100 * max(m.announced_drop_w, 0.0)
     # Soll-Erzeugung gesamt = Hauslast + Ziel-Einspeisung; Anteil der ungeregelten WR abziehen
-    target = ceiling + load - m.uncontrolled_ac_w
+    target = ceiling + load - cut - m.uncontrolled_ac_w
     target = min(max(target, cfg.inverter_min_w), cfg.inverter_max_w)
 
     # Notbremse: Einspeisung über dem Limit -> sofort um Überschreitung (+Reserve) senken.
@@ -53,7 +58,11 @@ def decide(m: Measurements, cfg: Config, prev_limit_w: float,
         return Decision(new, load, net_out, "NOTBREMSE: Einspeisung > Limit")
 
     if target < prev_limit_w:  # runter immer sofort
-        return Decision(target, load, net_out, "runter (Last gesunken)")
+        return Decision(target, load, net_out,
+                        f"runter (WP-Abschaltung angekündigt, -{cut:.0f} W)" if announced else "runter (Last gesunken)")
+
+    if announced:  # bis die WP wirklich aus ist, nicht anheben
+        return Decision(prev_limit_w, load, net_out, "halten (WP-Abschaltung angekündigt)")
 
     if target > prev_limit_w:  # rauf gedämpft
         if seconds_since_change < cfg.ramp_up_delay_s:
