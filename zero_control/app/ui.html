@@ -41,6 +41,17 @@
   .legend { font-size:11px; opacity:.8; display:flex; flex-wrap:wrap; gap:4px 14px; margin:2px 0 6px; }
   #rg_rng button.on { background:var(--ac); color:#fff; border-color:var(--ac); }
   .legend i { display:inline-block; width:16px; height:0; border-top:2px solid; vertical-align:middle; margin-right:4px; }
+  .soc_lg { display:flex; flex-wrap:wrap; gap:6px 18px; align-items:flex-start; font-size:12px; margin:2px 0 6px; }
+  .soc_lg > div { display:flex; flex-direction:column; gap:2px; }
+  .soc_lg label { flex-direction:row; align-items:center; gap:5px; font-size:12px; cursor:pointer; }
+  .soc_lg label.sub { margin-left:18px; }
+  .soc_lg i { display:inline-block; width:18px; height:0; border-top:2px solid; }
+  .tower { border:1px solid var(--b); border-radius:6px; padding:8px; margin-bottom:8px; }
+  .tower .row { flex-wrap:wrap; }
+  .tower .row input { min-width:150px; }
+  .tower .row.sub { margin-left:18px; }
+  .tower button, #tower_add { font:inherit; border:1px solid var(--b); border-radius:4px; background:none; color:inherit; padding:4px 10px; cursor:pointer; }
+  .tower > button { margin:6px 0 0 18px; }
 </style>
 </head>
 <body>
@@ -65,6 +76,13 @@
   <svg class="chart" id="rg_ch" viewBox="0 0 860 260" onmousemove="rgHover(event)" onmouseleave="rgHover(null)"></svg>
   <div class="legend" id="rg_lg"></div>
   <div><small id="rg_tip">&nbsp;</small></div>
+  <div class="chead">Ladestand der Speicher (SOC)
+    <label style="flex-direction:row;align-items:center;font-weight:400"><input type="checkbox" id="soc_show"> anzeigen</label></div>
+  <div id="soc_box">
+    <svg class="chart" id="soc_ch" viewBox="0 0 860 200" onmousemove="rgHover(event)" onmouseleave="rgHover(null)"></svg>
+    <div class="soc_lg" id="soc_lg"></div>
+    <div><small id="soc_tip">&nbsp;</small></div>
+  </div>
 </section>
 
 <form id="f" onsubmit="return save(event)">
@@ -122,6 +140,13 @@
   <div id="sensors_observed_loads"></div>
   <p><b>Beobachtete Zustände</b> (Kompressor, Abtauen, Heizen, Warmwasser)</p>
   <div id="sensors_observed_states"></div>
+</section>
+
+<section>
+  <h2>Speicher <small>(Türme und Subspeicher für das SOC-Diagramm, nur lesend)</small></h2>
+  <div id="towers"></div>
+  <button type="button" id="tower_add">+ Speicherturm</button>
+  <p><small>Je Turm ein Name und optional der SOC-Sensor des ganzen Turms. Subspeicher werden mit „+ Subspeicher“ angelegt und lassen sich über die Auswahl einem anderen Turm zuweisen. Welche Linien das Diagramm zeigt, wählst du in dessen Legende.</small></p>
 </section>
 
 <section id="wwsec">
@@ -195,7 +220,7 @@
 const LISTS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states", "ww_entities_power"];
 const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","deadband_w","ww_interval_s", "hk_interval_s","ww_reduce_pct","ww_warn_lead_s","ww_warn_max_s","ww_warn_rest_w"];
 const TEXTS = ["mqtt_topic","limit_entity","inverter_online_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_defrost","hk_entity_last_run","ww_entity_heat","ww_entity_el"];
-let lists = {}, names = {};
+let lists = {}, names = {}, towers = [];
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -214,6 +239,21 @@ function add(key) {
   renderList(key);
 }
 
+// ---------- Speichertürme konfigurieren ----------
+function renderTowers() {
+  const inp = (v, oninput, ph, list) => `<input value="${esc(v)}" oninput="${oninput}" placeholder="${ph}"${list ? ' list="ents"' : ""}>`;
+  $("towers").innerHTML = towers.map((t, i) => `<div class="tower">
+    <div class="row">${inp(t.name, `towers[${i}].name=this.value`, "Name des Turms")}${inp(t.soc_entity, `towers[${i}].soc_entity=this.value.trim()`, "SOC des Turms (optional)", true)}
+      <button type="button" title="Turm entfernen" onclick="towers.splice(${i},1);renderTowers()">×</button></div>` +
+    t.units.map((u, j) => `<div class="row sub">${inp(u.name, `towers[${i}].units[${j}].name=this.value`, "Name des Subspeichers")}${inp(u.soc_entity, `towers[${i}].units[${j}].soc_entity=this.value.trim()`, "SOC-Entität", true)}
+      <select title="Zugeordneter Turm" onchange="moveUnit(${i},${j},Number(this.value))">${towers.map((o, k) => `<option value="${k}"${k === i ? " selected" : ""}>${esc(o.name || "Turm " + (k + 1))}</option>`).join("")}</select>
+      <button type="button" title="Subspeicher entfernen" onclick="towers[${i}].units.splice(${j},1);renderTowers()">×</button></div>`).join("") +
+    `<button type="button" onclick="addUnit(${i})">+ Subspeicher</button></div>`).join("");
+}
+function addUnit(i) { towers[i].units.push({ name: "Speicher " + (towers[i].units.length + 1), soc_entity: "" }); renderTowers(); }
+function moveUnit(i, j, k) { towers[k].units.push(...towers[i].units.splice(j, 1)); renderTowers(); }
+$("tower_add").onclick = () => { towers.push({ name: "Turm " + (towers.length + 1), soc_entity: "", units: [] }); renderTowers(); };
+
 async function load() {
   const [c, ents] = await Promise.all([fetch("api/config").then(r => r.json()), fetch("api/entities").then(r => r.json())]);
   $("ents").innerHTML = ents.map(e => { names[e.id] = e.name; return `<option value="${esc(e.id)}">${esc(e.name)} (${esc(e.state)})</option>`; }).join("");
@@ -225,6 +265,7 @@ async function load() {
   $("ww_warn_enabled").value = String(c.ww_warn_enabled);
   NUMS.concat(TEXTS).forEach(k => $(k).value = c[k]);
   LISTS.forEach(k => { lists[k] = c[k].slice(); renderList(k); });
+  towers = c.storage_towers; renderTowers();
 }
 
 async function save(ev) {
@@ -236,11 +277,12 @@ async function save(ev) {
   NUMS.forEach(k => body[k] = Number($(k).value));
   TEXTS.forEach(k => body[k] = $(k).value.trim());
   LISTS.forEach(k => body[k] = lists[k]);
+  body.storage_towers = towers;
   const r = await fetch("api/config", { method: "POST", body: JSON.stringify(body) });
   const j = await r.json();
   $("msg").className = j.ok ? "ok" : "err";
   $("msg").textContent = j.ok ? "Gespeichert – wird im nächsten Zyklus übernommen." : j.error;
-  if (j.ok) refresh();
+  if (j.ok) { refresh(); refreshRG(); }
   return false;
 }
 
@@ -342,7 +384,7 @@ let rgMin = 30, rgData = null, rgGeo = null;
 document.querySelectorAll("#rg_rng button").forEach(b => b.onclick = () => { rgMin = Number(b.dataset.m); refreshRG(); });
 async function refreshRG() {
   document.querySelectorAll("#rg_rng button").forEach(b => b.classList.toggle("on", Number(b.dataset.m) === rgMin));
-  try { rgData = await fetch("api/history?min=" + rgMin).then(r => r.json()); drawRG(); }
+  try { rgData = await fetch("api/history?min=" + rgMin).then(r => r.json()); drawRG(); drawSOC(); }
   catch (e) { $("rg_ch").innerHTML = `<text x="430" y="130" text-anchor="middle" style="opacity:.6">Verlauf nicht erreichbar</text>`; }
 }
 function drawRG() {
@@ -396,21 +438,109 @@ function drawRG() {
     ["#9e9e9e", "", "Hauslast"], ["#8e24aa", "dotted", "Wärmepumpe"]].map(([c, s, t]) => `<span><i style="border-color:${c}${s ? ";border-top-style:" + s : ""}"></i>${t}</span>`).join("") +
     `<span><i style="border-top:8px solid #8e24aa;opacity:.3"></i>WP-Vorwarnung aktiv</span><span><i style="border-color:#e53935;width:2px;height:10px;border-top:0;border-left:2px solid #e53935"></i>Notbremse</span><span><i style="border-top:8px solid #888;opacity:.4"></i>Fail-safe</span><span><i style="border-top:8px solid #607d8b;opacity:.4"></i>WR offline (nicht gesendet)</span>`;
 }
+// ---------- SOC-Diagramm: gleiche Zeitachse und gleicher Cursor wie das Regel-Diagramm ----------
+const SOC_HUES = [170, 265, 25, 330, 210, 95, 0, 50];
+let socGeo = null, socHidden = new Set(), socShow = true;
+try { socHidden = new Set(JSON.parse(localStorage.getItem("soc_hidden") || "[]")); socShow = localStorage.getItem("soc_show") !== "0"; } catch (e) {}
+function socStore() { try { localStorage.setItem("soc_hidden", JSON.stringify([...socHidden])); localStorage.setItem("soc_show", socShow ? "1" : "0"); } catch (e) {} }
+$("soc_show").checked = socShow; $("soc_box").style.display = socShow ? "" : "none";
+$("soc_show").onchange = ev => { socShow = ev.target.checked; $("soc_box").style.display = socShow ? "" : "none"; socStore(); };
+function socToggle(i, on) { const e = socSeries()[i].id; on ? socHidden.delete(e) : socHidden.add(e); socStore(); drawSOC(); }
+
+// eine Reihe je Turm-Sensor und Subspeicher: Turm kräftig und dick, Subspeicher dünner in verwandter Farbe
+function socSeries() {
+  const out = [];
+  ((rgData && rgData.towers) || []).forEach((t, i) => {
+    const h = SOC_HUES[i % SOC_HUES.length];
+    if (t.soc_entity) out.push({ tower: i, id: t.soc_entity, name: t.name, label: t.name, sub: false, col: `hsl(${h},70%,40%)`, w: 2.8 });
+    t.units.forEach((u, j) => out.push({ tower: i, id: u.soc_entity, name: u.name, label: t.name + " / " + u.name, sub: true,
+      col: `hsl(${(h + 25 * (j + 1)) % 360},70%,${j % 2 ? 68 : 55}%)`, w: 1.4 }));
+  });
+  return out;
+}
+const pct = v => (Math.round(v * 10) / 10) + " %";
+
+function drawSOC() {
+  const h = rgData, svg = $("soc_ch"), S = socSeries(), P = (h && h.soc_pts) || [];
+  const msg = t => { svg.innerHTML = `<text x="430" y="100" text-anchor="middle" style="opacity:.6">${t}</text>`; socGeo = null; };
+  drawSOCLegend(S);
+  if (!h || !S.length) return msg("noch keine Speicher angelegt – unten im Abschnitt „Speicher“ hinzufügen");
+  const W = 860, H = 200, L = 50, R = 12, T = 8, B = 22;
+  const t1 = h.now, t0 = t1 - h.min * 60, x = t => L + (t - t0) / (t1 - t0) * (W - L - R), y = v => T + (100 - v) / 100 * (H - T - B);
+  if (P.length < 2) return msg("noch kein SOC-Verlauf – er füllt sich laufend (nach Neustart leer)");
+  const gap = Math.max(15, 3 * median(P.slice(1).map((p, i) => p[0] - P[i][0])));
+  let g = "";
+  const st = h.min > 30 ? 600 : h.min > 10 ? 300 : 120;
+  for (let t = Math.ceil(t0 / st) * st; t <= t1; t += st)
+    g += `<line x1="${x(t)}" x2="${x(t)}" y1="${T}" y2="${H - B}" stroke="#8883"/><text x="${x(t)}" y="${H - B + 14}" text-anchor="middle">${new Date(t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}</text>`;
+  for (let v = 0; v <= 100; v += 25) g += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="#8883"/><text x="${L - 4}" y="${y(v) + 4}" text-anchor="end">${v} %</text>`;
+  for (const s of S) {
+    if (socHidden.has(s.id)) continue;
+    let ok = "", stale = "", prev = null, run = null;      // nicht verfügbar: letzter gültiger Wert, gepunktet
+    for (const p of P) {
+      const c = p[1][s.id];
+      if (!c) { prev = run = null; continue; }
+      const X = x(p[0]).toFixed(1), Y = y(c[0]).toFixed(1);
+      if (prev && p[0] - prev.t <= gap) {
+        // zusammenhängende Stücke in einem Zug, sonst beginnt das Punktmuster bei jedem Messpunkt neu
+        const seg = (run === c[1] ? "" : `M${prev.X},${prev.Y}`) + `L${X},${Y}`;
+        if (c[1]) stale += seg; else ok += seg;
+        run = c[1];
+      } else run = null;
+      prev = { t: p[0], X, Y };
+    }
+    const path = (d, extra) => d ? `<path d="${d}" fill="none" stroke="${s.col}" stroke-width="${s.w}" stroke-linecap="round"${extra}/>` : "";
+    g += path(ok, "") + path(stale, ` stroke-dasharray="1 6" data-stale="1"`);
+  }
+  socGeo = { x, P, gap, S };
+  svg.innerHTML = g + `<line id="soc_cur" y1="${T}" y2="${H - B}" stroke="currentColor" stroke-opacity=".5" style="display:none"/>`;
+}
+
+function drawSOCLegend(S) {
+  const h = rgData, P = (h && h.soc_pts) || [], now = P.length ? P[P.length - 1][1] : {}, last = (h && h.soc_last) || {};
+  const value = id => {
+    const c = now[id];
+    if (c && !c[1]) return `<b>${pct(c[0])}</b>`;
+    if (!last[id]) return "<small>kein Wert</small>";
+    return `<b>${pct(last[id][0])}</b> <small>nicht verfügbar, letzter Wert ${dtfmt(last[id][1])}</small>`;
+  };
+  $("soc_lg").innerHTML = ((h && h.towers) || []).map((t, i) => {
+    const rows = S.map((s, k) => s.tower !== i ? "" : `<label class="${s.sub ? "sub" : ""}"><input type="checkbox"${socHidden.has(s.id) ? "" : " checked"} onchange="socToggle(${k},this.checked)"><i style="border-color:${s.col};border-top-width:${s.sub ? 2 : 4}px"></i>${esc(s.name)} ${value(s.id)}</label>`).join("");
+    return `<div>${t.soc_entity ? "" : `<b>${esc(t.name)}</b>`}${rows}</div>`;
+  }).join("") + (S.length ? `<small>durchgezogen = gemessen · gepunktet = nicht verfügbar, letzter gültiger Wert</small>` : "");
+}
+
 function median(a) { if (!a.length) return 5; const s = [...a].sort((p, q) => p - q); return s[Math.floor(s.length / 2)]; }
+// Cursor in beiden Diagrammen: die Maus in einem zeigt denselben Zeitpunkt auch im anderen
 function rgHover(ev) {
   const amisOut = p => p[9] == null ? null : -p[9];
-  const cur = $("rg_cur"), g = rgGeo;
-  if (!ev || !g || !cur) { if (cur) cur.style.display = "none"; $("rg_tip").innerHTML = "&nbsp;"; return; }
-  const svg = $("rg_ch"), r = svg.getBoundingClientRect(), X = (ev.clientX - r.left) / r.width * g.W;
-  if (X < g.L || X > g.W - g.R) return rgHover(null);
-  const t = g.t0 + (X - g.L) / (g.W - g.L - g.R) * (g.t1 - g.t0);
-  let best = null; for (const p of g.P) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
-  if (!best || Math.abs(best[0] - t) > g.gap) return rgHover(null);
-  cur.setAttribute("x1", g.x(best[0])); cur.setAttribute("x2", g.x(best[0])); cur.style.display = "";
-  const f = v => v == null ? "–" : v + " W", fl = best[7];
-  $("rg_tip").textContent = new Date(best[0] * 1000).toLocaleTimeString() +  " · Netz " + f(best[1]) + " (AMIS In " + f(best[8]) + ", Out " + f(amisOut(best)) + ")" + " · Limit " + f(best[2]) +
-    " · WR " + f(best[3] == null ? null : best[3] + (best[4] || 0)) + " (geregelt " + f(best[3]) + ") · Hauslast " + f(best[5]) + " · WP " + f(best[6]) +
-    (fl & 1 ? " · Vorwarnung" : "") + (fl & 2 ? " · NOTBREMSE" : "") + (fl & 4 ? " · Fail-safe" : "") + (fl & 8 ? " · WR offline" : "");
+  const hide = (cur, tip) => { if (cur) cur.style.display = "none"; $(tip).innerHTML = "&nbsp;"; };
+  const hideAll = () => { hide($("rg_cur"), "rg_tip"); hide($("soc_cur"), "soc_tip"); };
+  if (!ev || !rgData) return hideAll();
+  const W = 860, L = 50, R = 12, r = ev.currentTarget.getBoundingClientRect(), X = (ev.clientX - r.left) / r.width * W;
+  if (X < L || X > W - R) return hideAll();
+  const t = rgData.now - rgData.min * 60 * (1 - (X - L) / (W - L - R));
+  const nearest = g => {
+    let best = null; for (const p of g.P) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+    return best && Math.abs(best[0] - t) <= g.gap ? best : null;
+  };
+  const mark = (cur, g, p) => { cur.setAttribute("x1", g.x(p[0])); cur.setAttribute("x2", g.x(p[0])); cur.style.display = ""; };
+
+  const best = rgGeo && $("rg_cur") && nearest(rgGeo);
+  if (!best) hide($("rg_cur"), "rg_tip");
+  else {
+    mark($("rg_cur"), rgGeo, best);
+    const f = v => v == null ? "–" : v + " W", fl = best[7];
+    $("rg_tip").textContent = new Date(best[0] * 1000).toLocaleTimeString() +  " · Netz " + f(best[1]) + " (AMIS In " + f(best[8]) + ", Out " + f(amisOut(best)) + ")" + " · Limit " + f(best[2]) +
+      " · WR " + f(best[3] == null ? null : best[3] + (best[4] || 0)) + " (geregelt " + f(best[3]) + ") · Hauslast " + f(best[5]) + " · WP " + f(best[6]) +
+      (fl & 1 ? " · Vorwarnung" : "") + (fl & 2 ? " · NOTBREMSE" : "") + (fl & 4 ? " · Fail-safe" : "") + (fl & 8 ? " · WR offline" : "");
+  }
+
+  const soc = socGeo && $("soc_cur") && nearest(socGeo);
+  if (!soc) return hide($("soc_cur"), "soc_tip");
+  mark($("soc_cur"), socGeo, soc);
+  $("soc_tip").textContent = new Date(soc[0] * 1000).toLocaleTimeString() + socGeo.S.filter(s => !socHidden.has(s.id) && soc[1][s.id])
+    .map(s => " · " + s.label + " " + pct(soc[1][s.id][0]) + (soc[1][s.id][1] ? " (letzter Wert)" : "")).join("");
 }
 
 // ---------- Warmwasser-Diagramme ----------

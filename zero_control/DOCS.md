@@ -54,6 +54,23 @@ Notbremse, grau = Fail-safe (AMIS-Messwert fehlt). Mit der Maus zeigt die Zeile 
 des Regeltakts. Der Verlauf liegt nur im Speicher (höchstens 60 min) und ist nach einem Neustart
 leer; abrufbar unter `api/history?min=<Minuten>`.
 
+## Speicher und SOC-Diagramm
+
+Unter **Speicher** wird je Speicherturm ein Name, optional der SOC-Sensor des ganzen Turms und
+beliebig viele Subspeicher mit eigenem SOC-Sensor angelegt (höchstens 8 Türme mit je 16
+Subspeichern). Die Turm-Auswahl neben einem Subspeicher weist ihn einem anderen Turm zu.
+Danach **Speichern**.
+
+Das SOC-Diagramm steht unter dem Regel-Diagramm, mit derselben Zeitachse (10, 30 oder 60 min)
+und gemeinsamem Maus-Cursor. In der Legende wird jede Linie einzeln an- und abgewählt, „anzeigen“
+blendet das ganze Diagramm aus; beides merkt sich der Browser. Turm-Linien sind dick, Subspeicher
+dünner in verwandter Farbe.
+
+Ist ein Sensor nicht verfügbar (unavailable, unknown oder außerhalb 0…100 %), läuft die Linie
+**gepunktet** mit dem letzten gültigen Wert weiter, und die Legende nennt dessen Zeitpunkt. Die
+letzten gültigen Werte überstehen einen Neustart, der Verlauf selbst nicht. Die Erfassung ist nur
+lesend und läuft getrennt von der Regelung.
+
 ## Warmwasser: Energie je Phase (optional)
 
 Unter **Wärmepumpe → Warmwasser-Beobachtung → Energie je Phase** lassen sich zwei
