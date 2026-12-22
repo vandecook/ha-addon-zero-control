@@ -331,3 +331,26 @@ def test_old_history_without_curve_still_loads():
     o = WWObserver(history={"phases": [{"start": 1, "dur_min": 20, "klass": "WW-only", "dead_min": 5,
                                         "rate_k_h": 12, "soll": 44.0, "pred_err_s": {}}]})
     assert o.snapshot(10)["last_phases"][0]["has_curve"] is False
+
+
+def test_soll_change_after_pump_start_is_used():
+    # Sollwert springt 6 s nach Pumpe-an von 44 auf 47 (Messung 22.12.): Schwelle 48,9 statt 45,9
+    o = WWObserver()
+    run(o, 0, 600, 44.5, 0, False, False, 40)
+    run(o, 600, 606, 44.5, 0, True, True, 1300, soll=44.0)
+    run(o, 610, 2400, 44.5, 10, True, True, 1300, soll=47.0)    # T am Ende rund 49,5
+    assert o.phases == [] and o.phase["soll"] == 47.0
+    assert o.phase["reach"] > 2000                              # nicht schon bei 45,9
+    run(o, 2400, 2700, 49.5, 0, False, False, 40, soll=47.0)
+    assert o.phases[0]["soll"] == 47.0 and o.phases[0]["curve"]["stop_t"] == 48.9
+
+
+def test_late_soll_drop_keeps_phase_class():
+    # Zeitfenster endet: Sollwert fällt spät auf 44, die Phase bleibt eine 47er-Phase, kein Überlauf gelernt
+    o = WWObserver()
+    run(o, 0, 600, 44.5, 0, False, False, 40)
+    run(o, 600, 1800, 44.5, 10, True, True, 1300, soll=47.0)
+    run(o, 1800, 1860, 47.8, 0, True, True, 1300, soll=44.0)
+    run(o, 1860, 2200, 47.8, 0, False, False, 40, soll=44.0)
+    p = o.phases[0]
+    assert p["soll"] == 47.0 and p["overrun_s"] is None
