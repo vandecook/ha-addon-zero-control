@@ -105,7 +105,8 @@ DEFAULTS = {
     "hk_entity_defrost": "binary_sensor.erdgeschoss_technikraum_lwz303_abtauen",
     "hk_entity_last_run": "",    # Sensor „Wärme letzter Lauf“ der Integration (Attribut runs), optional
     # Speichertürme für das SOC-Diagramm (nur lesend):
-    # [{"name": "Turm 1", "soc_entity": "sensor.…", "units": [{"name": "Speicher 1", "soc_entity": "sensor.…"}]}]
+    # [{"name": "Turm 1", "soc_entity": "sensor.…", "units": [{"name": "Speicher 1", "soc_entity": "sensor.…"}],
+    #   "zero_missing": true (0 % = nicht verfügbar), "count_entity": "" (Anzahl gemeldeter Batterien, optional)}]
     "storage_towers": [],
 }
 NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w": (0, 1000), "target_feed_in_w": (-1000, 5000),
@@ -216,7 +217,13 @@ def _validate_towers(v) -> list:
         units = t.get("units", [])
         if not isinstance(units, list) or len(units) > MAX_UNITS:
             raise ValueError(f"{tn}: höchstens {MAX_UNITS} Subspeicher")
-        tower = {"name": tn, "soc_entity": entity(t, tn, optional=True),
+        zero = t.get("zero_missing", True)
+        if not isinstance(zero, bool):
+            raise ValueError(f"{tn}: „0 % = nicht verfügbar“ muss ein Schalter sein")
+        count = t.get("count_entity", "")
+        if not isinstance(count, str) or (count and not ENTITY_RE.match(count)):
+            raise ValueError(f"{tn}: ungültige Anzahl-Entität {count!r}")
+        tower = {"name": tn, "soc_entity": entity(t, tn, optional=True), "zero_missing": zero, "count_entity": count,
                  "units": [{"name": name(u), "soc_entity": entity(u, f"{tn} / {name(u)}")} for u in units]}
         if not tower["soc_entity"] and not tower["units"]:
             raise ValueError(f"{tn}: SOC-Entität des Turms oder mindestens ein Subspeicher nötig")
@@ -708,9 +715,24 @@ def save_soc_last(data: dict) -> None:
 def sample_soc(towers: list, now: float) -> bool:
     """Alle SOC-Entitäten einmal lesen und in den Verlauf schreiben; True, wenn sich ein gültiger Wert geändert hat.
 
-    Nicht verfügbar (unavailable/unknown/außerhalb 0…100) = letzter gültiger Wert mit Kennung 1.
-    Gab es noch nie einen gültigen Wert, fehlt die Entität in diesem Takt."""
+    Nicht verfügbar = letzter gültiger Wert mit Kennung 1 (None, wenn es noch nie einen gab). Das gilt bei
+    unavailable/unknown/außerhalb 0…100, bei 0 % (Option zero_missing des Turms, z. B. Growatt meldet fehlende
+    Batterien so) und für den Turm-Wert, wenn count_entity weniger Batterien meldet als angelegt sind."""
+    def counts():
+        return {t["count_entity"]: get_w(t["count_entity"]) for t in towers if t.get("count_entity")}
+
+    before = counts()                  # vor und nach den SOC-Werten lesen: sie wechseln fast gleichzeitig
     values = {e: get_w(e) for e in soc_entities(towers)}
+    after = counts()
+    for t in towers:
+        if t.get("zero_missing", True):
+            for e in soc_entities([t]):
+                if values[e] == 0:
+                    values[e] = None
+        c = t.get("count_entity")
+        known = [v for v in (before.get(c), after.get(c)) if v is not None]    # Anzahl unbekannt: keine Aussage
+        if t["soc_entity"] and known and min(known) < len(t["units"]):
+            values[t["soc_entity"]] = None
     changed, row = False, {}
     with lock:
         for e, v in values.items():
@@ -718,8 +740,8 @@ def sample_soc(towers: list, now: float) -> bool:
                 changed = changed or soc_last.get(e, [None])[0] != v
                 soc_last[e] = [v, round(now, 1)]
                 row[e] = [v, 0]
-            elif e in soc_last:
-                row[e] = [soc_last[e][0], 1]
+            else:
+                row[e] = [soc_last[e][0] if e in soc_last else None, 1]
         if values:
             soc_hist.append([round(now, 1), row])
         while soc_hist and now - soc_hist[0][0] > HIST_S:

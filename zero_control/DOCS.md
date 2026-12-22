@@ -66,8 +66,17 @@ und gemeinsamem Maus-Cursor. In der Legende wird jede Linie einzeln an- und abge
 blendet das ganze Diagramm aus; beides merkt sich der Browser. Turm-Linien sind dick, Subspeicher
 dünner in verwandter Farbe.
 
-Ist ein Sensor nicht verfügbar (unavailable, unknown oder außerhalb 0…100 %), läuft die Linie
-**gepunktet** mit dem letzten gültigen Wert weiter, und die Legende nennt dessen Zeitpunkt. Die
+Ist ein Speicher nicht verfügbar, läuft die Linie **gepunktet** mit dem letzten gültigen Wert
+weiter, und die Legende zeigt „weg seit …“. Nicht verfügbar heißt:
+
+- Sensor unavailable, unknown oder außerhalb 0…100 %,
+- **0 % = nicht verfügbar** (je Turm, Standard an): für Speicher wie Growatt, die eine fehlende
+  Batterie mit 0 % melden,
+- nur Turm-Wert: die optionale **Anzahl-Batterien-Entität** (z. B. `…_bat_cnt`) meldet weniger
+  Batterien als Subspeicher angelegt sind (der Gesamt-SOC zählt dann nur den Rest und springt).
+
+Unter dem Diagramm zeigt je Subspeicher eine **Verfügbarkeitsleiste** auf derselben Zeitachse die
+Ausfälle (grau schraffiert) und den verfügbaren Anteil im gewählten Zeitraum. Die
 letzten gültigen Werte überstehen einen Neustart, der Verlauf selbst nicht. Die Erfassung ist nur
 lesend und läuft getrennt von der Regelung.
 

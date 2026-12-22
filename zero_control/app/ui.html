@@ -41,6 +41,8 @@
   .legend { font-size:11px; opacity:.8; display:flex; flex-wrap:wrap; gap:4px 14px; margin:2px 0 6px; }
   #rg_rng button.on { background:var(--ac); color:#fff; border-color:var(--ac); }
   .legend i { display:inline-block; width:16px; height:0; border-top:2px solid; vertical-align:middle; margin-right:4px; }
+  .tower label.opt { flex-direction:row; align-items:center; gap:5px; }
+  .tower .row label.opt input { min-width:0; flex:none; }
   .soc_lg { display:flex; flex-wrap:wrap; gap:6px 18px; align-items:flex-start; font-size:12px; margin:2px 0 6px; }
   .soc_lg > div { display:flex; flex-direction:column; gap:2px; }
   .soc_lg label { flex-direction:row; align-items:center; gap:5px; font-size:12px; cursor:pointer; }
@@ -80,6 +82,7 @@
     <label style="flex-direction:row;align-items:center;font-weight:400"><input type="checkbox" id="soc_show"> anzeigen</label></div>
   <div id="soc_box">
     <svg class="chart" id="soc_ch" viewBox="0 0 860 200" onmousemove="rgHover(event)" onmouseleave="rgHover(null)"></svg>
+    <svg class="chart" id="soc_av" viewBox="0 0 860 0" onmousemove="rgHover(event)" onmouseleave="rgHover(null)"></svg>
     <div class="soc_lg" id="soc_lg"></div>
     <div><small id="soc_tip">&nbsp;</small></div>
   </div>
@@ -146,7 +149,7 @@
   <h2>Speicher <small>(Türme und Subspeicher für das SOC-Diagramm, nur lesend)</small></h2>
   <div id="towers"></div>
   <button type="button" id="tower_add">+ Speicherturm</button>
-  <p><small>Je Turm ein Name und optional der SOC-Sensor des ganzen Turms. Subspeicher werden mit „+ Subspeicher“ angelegt und lassen sich über die Auswahl einem anderen Turm zuweisen. Welche Linien das Diagramm zeigt, wählst du in dessen Legende.</small></p>
+  <p><small>Je Turm ein Name und optional der SOC-Sensor des ganzen Turms. „0 % = nicht verfügbar“ passt für Speicher, die eine fehlende Batterie mit 0 % melden. Meldet die optionale Anzahl-Entität (z. B. <code>…_bat_cnt</code>) weniger Batterien als angelegt, gilt auch der Turm-Wert als nicht verfügbar. Subspeicher werden mit „+ Subspeicher“ angelegt und lassen sich über die Auswahl einem anderen Turm zuweisen. Welche Linien das Diagramm zeigt, wählst du in dessen Legende.</small></p>
 </section>
 
 <section id="wwsec">
@@ -244,7 +247,8 @@ function renderTowers() {
   const inp = (v, oninput, ph, list) => `<input value="${esc(v)}" oninput="${oninput}" placeholder="${ph}"${list ? ' list="ents"' : ""}>`;
   $("towers").innerHTML = towers.map((t, i) => `<div class="tower">
     <div class="row">${inp(t.name, `towers[${i}].name=this.value`, "Name des Turms")}${inp(t.soc_entity, `towers[${i}].soc_entity=this.value.trim()`, "SOC des Turms (optional)", true)}
-      <button type="button" title="Turm entfernen" onclick="towers.splice(${i},1);renderTowers()">×</button></div>` +
+      <button type="button" title="Turm entfernen" onclick="towers.splice(${i},1);renderTowers()">×</button></div>
+    <div class="row"><label class="opt"><input type="checkbox"${t.zero_missing !== false ? " checked" : ""} onchange="towers[${i}].zero_missing=this.checked"> 0 % = nicht verfügbar</label>${inp(t.count_entity || "", `towers[${i}].count_entity=this.value.trim()`, "Anzahl-Batterien-Entität (optional)", true)}</div>` +
     t.units.map((u, j) => `<div class="row sub">${inp(u.name, `towers[${i}].units[${j}].name=this.value`, "Name des Subspeichers")}${inp(u.soc_entity, `towers[${i}].units[${j}].soc_entity=this.value.trim()`, "SOC-Entität", true)}
       <select title="Zugeordneter Turm" onchange="moveUnit(${i},${j},Number(this.value))">${towers.map((o, k) => `<option value="${k}"${k === i ? " selected" : ""}>${esc(o.name || "Turm " + (k + 1))}</option>`).join("")}</select>
       <button type="button" title="Subspeicher entfernen" onclick="towers[${i}].units.splice(${j},1);renderTowers()">×</button></div>`).join("") +
@@ -252,7 +256,7 @@ function renderTowers() {
 }
 function addUnit(i) { towers[i].units.push({ name: "Speicher " + (towers[i].units.length + 1), soc_entity: "" }); renderTowers(); }
 function moveUnit(i, j, k) { towers[k].units.push(...towers[i].units.splice(j, 1)); renderTowers(); }
-$("tower_add").onclick = () => { towers.push({ name: "Turm " + (towers.length + 1), soc_entity: "", units: [] }); renderTowers(); };
+$("tower_add").onclick = () => { towers.push({ name: "Turm " + (towers.length + 1), soc_entity: "", zero_missing: true, count_entity: "", units: [] }); renderTowers(); };
 
 async function load() {
   const [c, ents] = await Promise.all([fetch("api/config").then(r => r.json()), fetch("api/entities").then(r => r.json())]);
@@ -462,7 +466,7 @@ const pct = v => (Math.round(v * 10) / 10) + " %";
 
 function drawSOC() {
   const h = rgData, svg = $("soc_ch"), S = socSeries(), P = (h && h.soc_pts) || [];
-  const msg = t => { svg.innerHTML = `<text x="430" y="100" text-anchor="middle" style="opacity:.6">${t}</text>`; socGeo = null; };
+  const msg = t => { svg.innerHTML = `<text x="430" y="100" text-anchor="middle" style="opacity:.6">${t}</text>`; socGeo = null; drawAvail(null); };
   drawSOCLegend(S);
   if (!h || !S.length) return msg("noch keine Speicher angelegt – unten im Abschnitt „Speicher“ hinzufügen");
   const W = 860, H = 200, L = 50, R = 12, T = 8, B = 22;
@@ -479,7 +483,7 @@ function drawSOC() {
     let ok = "", stale = "", prev = null, run = null;      // nicht verfügbar: letzter gültiger Wert, gepunktet
     for (const p of P) {
       const c = p[1][s.id];
-      if (!c) { prev = run = null; continue; }
+      if (!c || c[0] == null) { prev = run = null; continue; }
       const X = x(p[0]).toFixed(1), Y = y(c[0]).toFixed(1);
       if (prev && p[0] - prev.t <= gap) {
         // zusammenhängende Stücke in einem Zug, sonst beginnt das Punktmuster bei jedem Messpunkt neu
@@ -494,6 +498,32 @@ function drawSOC() {
   }
   socGeo = { x, P, gap, S };
   svg.innerHTML = g + `<line id="soc_cur" y1="${T}" y2="${H - B}" stroke="currentColor" stroke-opacity=".5" style="display:none"/>`;
+  drawAvail(socGeo);
+}
+
+// Verfügbarkeitsleiste je Subspeicher, gleiche Zeitachse; rechts der verfügbare Anteil der erfassten Zeit
+function drawAvail(geo) {
+  const svg = $("soc_av"), S = geo ? geo.S.filter(s => s.sub && !socHidden.has(s.id)) : [], L = 50, W = 860, R = 12, ROW = 26;
+  const H = S.length * ROW;
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.style.display = H ? "" : "none";
+  let g = `<defs><pattern id="soc_hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="5" height="5" fill="#8883"/><line x1="0" y1="0" x2="0" y2="5" stroke="#888" stroke-width="2"/></pattern></defs>`;
+  S.forEach((s, k) => {
+    const y = k * ROW, spans = [];
+    let prev = null, total = 0, up = 0;
+    for (const p of geo.P) {
+      const c = p[1][s.id];
+      if (!c) { prev = null; continue; }
+      if (prev != null && p[0] - prev <= geo.gap) {
+        const last = spans[spans.length - 1];
+        total += p[0] - prev; if (!c[1]) up += p[0] - prev;
+        if (last && last.to === prev && last.off === c[1]) last.to = p[0]; else spans.push({ from: prev, to: p[0], off: c[1] });
+      }
+      prev = p[0];
+    }
+    g += `<text x="${L}" y="${y + 11}">${esc(s.label)}</text><text x="${W - R}" y="${y + 11}" text-anchor="end">${total ? Math.round(up / total * 100) + " % verfügbar" : "–"}</text>`;
+    g += spans.map(a => `<rect x="${geo.x(a.from).toFixed(1)}" y="${y + 15}" width="${(geo.x(a.to) - geo.x(a.from)).toFixed(1)}" height="8" fill="${a.off ? "url(#soc_hatch)" : s.col}"${a.off ? ' data-off="1"' : ""}/>`).join("");
+  });
+  svg.innerHTML = g + `<line id="soc_av_cur" y1="0" y2="${H}" stroke="currentColor" stroke-opacity=".5" style="display:none"/>`;
 }
 
 function drawSOCLegend(S) {
@@ -501,8 +531,9 @@ function drawSOCLegend(S) {
   const value = id => {
     const c = now[id];
     if (c && !c[1]) return `<b>${pct(c[0])}</b>`;
-    if (!last[id]) return "<small>kein Wert</small>";
-    return `<b>${pct(last[id][0])}</b> <small>nicht verfügbar, letzter Wert ${dtfmt(last[id][1])}</small>`;
+    if (!last[id]) return c ? "<small>nicht verfügbar, noch kein Wert</small>" : "<small>kein Wert</small>";
+    const age = (h.now - last[id][1]) / 60;
+    return `<b>${pct(last[id][0])}</b> <small title="letzter Wert ${dtfmt(last[id][1])}">weg seit ${age < 1 ? "&lt; 1 min" : mm(age)}</small>`;
   };
   $("soc_lg").innerHTML = ((h && h.towers) || []).map((t, i) => {
     const rows = S.map((s, k) => s.tower !== i ? "" : `<label class="${s.sub ? "sub" : ""}"><input type="checkbox"${socHidden.has(s.id) ? "" : " checked"} onchange="socToggle(${k},this.checked)"><i style="border-color:${s.col};border-top-width:${s.sub ? 2 : 4}px"></i>${esc(s.name)} ${value(s.id)}</label>`).join("");
@@ -515,7 +546,8 @@ function median(a) { if (!a.length) return 5; const s = [...a].sort((p, q) => p 
 function rgHover(ev) {
   const amisOut = p => p[9] == null ? null : -p[9];
   const hide = (cur, tip) => { if (cur) cur.style.display = "none"; $(tip).innerHTML = "&nbsp;"; };
-  const hideAll = () => { hide($("rg_cur"), "rg_tip"); hide($("soc_cur"), "soc_tip"); };
+  const hideAvail = () => { if ($("soc_av_cur")) $("soc_av_cur").style.display = "none"; };
+  const hideAll = () => { hide($("rg_cur"), "rg_tip"); hide($("soc_cur"), "soc_tip"); hideAvail(); };
   if (!ev || !rgData) return hideAll();
   const W = 860, L = 50, R = 12, r = ev.currentTarget.getBoundingClientRect(), X = (ev.clientX - r.left) / r.width * W;
   if (X < L || X > W - R) return hideAll();
@@ -537,10 +569,11 @@ function rgHover(ev) {
   }
 
   const soc = socGeo && $("soc_cur") && nearest(socGeo);
-  if (!soc) return hide($("soc_cur"), "soc_tip");
+  if (!soc) { hideAvail(); return hide($("soc_cur"), "soc_tip"); }
   mark($("soc_cur"), socGeo, soc);
+  if ($("soc_av_cur")) mark($("soc_av_cur"), socGeo, soc);
   $("soc_tip").textContent = new Date(soc[0] * 1000).toLocaleTimeString() + socGeo.S.filter(s => !socHidden.has(s.id) && soc[1][s.id])
-    .map(s => " · " + s.label + " " + pct(soc[1][s.id][0]) + (soc[1][s.id][1] ? " (letzter Wert)" : "")).join("");
+    .map(s => { const [v, off] = soc[1][s.id]; return " · " + s.label + " " + (v == null ? "nicht verfügbar" : pct(v) + (off ? " (nicht verfügbar, letzter Wert)" : "")); }).join("");
 }
 
 // ---------- Warmwasser-Diagramme ----------
