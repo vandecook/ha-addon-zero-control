@@ -163,12 +163,12 @@ def test_history_keeps_last_hour_and_filters_by_minutes(monkeypatch):
     monkeypatch.setattr(main, "reg_hist", main.deque(maxlen=4000))
     monkeypatch.setitem(main.ww_status, "power_w", 1300.4)
     for t in range(0, 4000, 5):
-        main.record_hist(float(t), 10.2, 900, 850, 200, 1040.6, main.HIST_FLAG_WARN if t == 3995 else 0)
+        main.record_hist(float(t), 10.2, 900, 850, 200, 1040.6, main.HIST_FLAG_WARN if t == 3995 else 0, 510.4, 500.2)
     assert main.reg_hist[0][0] >= 4000 - 5 - main.HIST_S
-    assert main.reg_hist[-1] == [3995.0, 10, 900, 850, 200, 1041, 1300, main.HIST_FLAG_WARN]
+    assert main.reg_hist[-1] == [3995.0, 10, 900, 850, 200, 1041, 1300, main.HIST_FLAG_WARN, 510, 500]
     monkeypatch.setattr(main.time, "time", lambda: 4000.0)
     code, h = main.history("/api/history?min=10")
-    assert code == 200 and len(h["pts"]) == 120 and h["grid_limit_w"] == main.DEFAULTS["grid_limit_w"]
+    assert code == 200 and len(h["pts"]) == 120 and len(h["cols"]) == len(h["pts"][0]) and h["grid_limit_w"] == main.DEFAULTS["grid_limit_w"]
     assert h["ceiling_w"] == min(main.DEFAULTS["target_feed_in_w"],
                                  main.DEFAULTS["grid_limit_w"] - main.DEFAULTS["safety_margin_w"])
     assert main.history("/api/history?min=abc")[0] == 400
@@ -191,3 +191,62 @@ def test_should_send_only_online_and_resends_after_reconnect():
     assert not main.should_send(500, 400.0, False, False)       # offline: nicht senden
     assert not main.should_send(400, 400.0, True, False)        # unverändert
     assert main.should_send(400, 400.0, True, True)             # wieder online: neu senden
+
+
+def run_loop(monkeypatch, ticks, fail_sends=()):
+    """control_loop taktweise (5 s) laufen lassen; ticks = [(online, AMIS In, AMIS Out)].
+    Liefert (je Takt gesendete Werte, je Takt angezeigtes Limit). fail_sends = Nummern scheiternder Sendeversuche."""
+    clock, i, attempts = [1000.0], [0], [0]
+    sent, shown = [[] for _ in ticks], []
+    o = dict(main.DEFAULTS, dry_run=False, inverter_online_entity="binary_sensor.wr", inverter_min_w=100,
+             ww_warn_enabled=False, sensors_observed_loads=[], sensors_observed_states=[])
+
+    def get_w(e):
+        on, gin, gout = ticks[i[0]]
+        return {o["sensor_grid_in"]: gin, o["sensor_grid_out"]: gout}.get(e, 0.0)
+
+    def set_limit(_, w):
+        attempts[0] += 1
+        if attempts[0] in fail_sends:
+            raise main.requests.RequestException("weg")
+        sent[i[0]].append(w)
+
+    def sleep(s):
+        shown.append(main.status["limit_w"])
+        clock[0] += s
+        i[0] += 1
+        if i[0] == len(ticks):
+            raise StopIteration
+
+    monkeypatch.setattr(main, "load_config", lambda: o)
+    monkeypatch.setattr(main, "get_w", get_w)
+    monkeypatch.setattr(main, "get_state", lambda e: "on" if ticks[i[0]][0] else "off")
+    monkeypatch.setattr(main, "set_limit", set_limit)
+    monkeypatch.setattr(main, "status", {})
+    monkeypatch.setattr(main, "reg_hist", main.deque(maxlen=4000))
+    monkeypatch.setattr(main, "time", types.SimpleNamespace(time=lambda: clock[0], sleep=sleep))
+    with pytest.raises(StopIteration):
+        main.control_loop()
+    return sent, shown
+
+
+def test_offline_limit_is_calculated_but_not_sent(monkeypatch):
+    sent, shown = run_loop(monkeypatch, [(False, 600, 0)] * 12 + [(False, 250, 0)])
+    assert not any(sent)
+    assert shown[-2] == 600 and shown[-1] == 250            # folgt der Last, auch nach unten
+    assert "250 W nicht gesendet (WR offline)" in main.status["msg"]
+
+
+def test_reconnect_sends_minimum_immediately_then_ramps(monkeypatch):
+    sent, shown = run_loop(monkeypatch, [(False, 600, 0)] * 12 + [(True, 600, 0)] * 3)
+    assert sent[12:] == [[100], [], [300]] and shown[12] == 100
+
+
+def test_reconnect_minimum_is_retried_after_send_error(monkeypatch):
+    sent, _ = run_loop(monkeypatch, [(False, 600, 0)] * 12 + [(True, 600, 0)] * 2, fail_sends=(1,))
+    assert sent[12:] == [[], [100]]
+
+
+def test_reconnect_minimum_with_missing_amis(monkeypatch):
+    sent, _ = run_loop(monkeypatch, [(False, None, None)] + [(True, None, None)] * 3, fail_sends=(1,))
+    assert sent == [[], [], [100], []]
