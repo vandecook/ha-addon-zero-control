@@ -15,9 +15,11 @@ zusätzlich einen Warmwasser-Schätzer. Konfiguration über die Weboberfläche (
 Unter **Betrieb → Nur senden, wenn WR online**: eine Entität, die „on“ ist, solange der WR
 erreichbar ist (z. B. OpenDTU `binary_sensor.…_reachable`). Ist sie gesetzt, sendet das Add-on
 das Limit nur, wenn sie „on“ ist; „off“, „unavailable“ oder unbekannt = nicht senden (Meldung
-„nicht gesendet (WR offline)“, im Diagramm blaugrau hinterlegt). Kommt der WR wieder online, wird
-das aktuelle Limit sofort neu gesendet, auch ohne Änderung, weil `limit_nonpersistent_absolute`
-beim Abschalten auf den persistenten Wert zurückfällt. Leer = wie bisher immer senden.
+„nicht gesendet (WR offline)“, im Diagramm blaugrau hinterlegt). Der Sollwert wird offline weiter
+berechnet und angezeigt. Kommt der WR wieder online, sendet das Add-on im nächsten Regeltakt das
+**minimale WR-Limit** (bei einem Sendefehler erneut, bis es klappt) und regelt danach über die Rampe
+hoch, weil `limit_nonpersistent_absolute` beim Abschalten auf den persistenten Wert zurückfällt.
+Dasselbe gilt beim Start des Add-ons. Leer = immer senden.
 Die Kachel **WR erreichbar** im Live-Status zeigt „ja“ (grün), „nein“ (rot) oder „nicht geprüft“.
 
 ## Ziel-Einspeisung
@@ -36,7 +38,8 @@ Einspeisung positiv.
 ## Live-Diagramm der Regelung
 
 Unter **Live-Status → Verlauf der Regelung** (10, 30 oder 60 min, alle 5 s aktualisiert):
-Netzleistung aus dem Saldo (über 0 rot = Bezug, unter 0 orange = Einspeisung; Netzgrenze daher bei −800 W), WR gesamt (geregelt + ungeregelt), WR-Limit, Hauslast und
+Netzleistung aus dem Saldo (über 0 rot = Bezug, unter 0 orange = Einspeisung; Netzgrenze daher bei −800 W), die beiden
+AMIS-Messwerte einzeln (In positiv, Out negativ gezeichnet; nicht saldiert, daher oft gleichzeitig ≠ 0), WR gesamt (geregelt + ungeregelt), WR-Limit, Hauslast und
 WP-Leistung, dazu Netzgrenze und Ziel. Lila hinterlegt = WP-Vorwarnung aktiv, rote Striche =
 Notbremse, grau = Fail-safe (AMIS-Messwert fehlt). Mit der Maus zeigt die Zeile darunter die Werte
 des Regeltakts. Der Verlauf liegt nur im Speicher (höchstens 60 min) und ist nach einem Neustart
