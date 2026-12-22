@@ -19,6 +19,7 @@ class ObsConfig:
     min_phase_s: float = 120        # kürzere Pumpenläufe zählen nicht als Phase
     tail_wait_s: float = 300        # so lange auf den Verdichter-Stopp nach Pumpe-aus warten
     max_phases: int = 100
+    soll_settle_s: float = 120      # bis dahin gilt ein Sollwert-Wechsel als der Sollwert der Phase (auch nach unten)
     curve_step_s: float = 30        # Abstand der Kurvenpunkte, die je Phase im Verlauf gespeichert werden
     max_est_run_min: float = 150    # Schätzer meldet spätestens dann 'läuft nicht' (Messdaten: max. ~90 min)
     # Überlauf: Pumpe läuft nach Erreichen von Soll + stop_k noch weiter (Messung Dez. 2026: ~45-110 s).
@@ -144,7 +145,7 @@ class WWObserver:
                 self.pending = None
                 self.pending_c = None
             self.latched_off = False
-            self.phase = {"start": ts, "soll": self.soll, "t_start": self.T, "lag_start_s": lag,
+            self.phase = {"start": ts, "soll": self.soll, "soll_rec": self.soll, "t_start": self.T, "lag_start_s": lag,
                           "run_start": run_start, "T": [(ts, self.T)] if self.T is not None else [],
                           "preds": [], "P": [], "p_sum": 0.0, "p_n": 0, "reach": None,
                           "c0": self._read_counters(ts)}
@@ -218,6 +219,8 @@ class WWObserver:
 
     def _track_phase(self, ts, power_w):
         ph = self.phase
+        if self.soll != ph["soll"]:
+            self._change_soll(ts)
         if (ph["reach"] is None and self.T is not None and ph["soll"] is not None
                 and self.T >= ph["soll"] + self.bcfg.stop_k - 1e-6):
             ph["reach"] = ts                  # Abschaltschwelle erstmals erreicht
@@ -231,6 +234,22 @@ class WWObserver:
         pred = self._predict(ts)
         if pred and (not ph["preds"] or ts - ph["preds"][-1][0] >= 10):
             ph["preds"].append((ts, pred["pump_off_ts"], pred["comp_stop_ts"]))
+
+    def _change_soll(self, ts):
+        """Sollwert-Wechsel während der Phase (die LWZ meldet ihn oft erst Sekunden nach Pumpe-an).
+
+        Die Prognose folgt immer dem aktuellen Sollwert. Gelernt und gespeichert wird soll_rec: eine späte
+        Absenkung (Ende des Zeitfensters) soll die Phase nicht in die falsche Klasse schieben."""
+        ph = self.phase
+        if ph["soll_rec"] is None or ts - ph["start"] <= self.cfg.soll_settle_s or self.soll > ph["soll_rec"]:
+            ph["soll_rec"] = self.soll
+        lowered = ph["soll"] is not None and self.soll < ph["soll"]
+        ph["soll"] = self.soll
+        ph["reach"] = None
+        self.latched_off = False              # ein 'Ende' aus dem alten Sollwert zurücknehmen
+        # Liegt T durch eine Absenkung schon über der neuen Schwelle, ist der Überlauf nicht messbar
+        ph["no_overrun"] = (lowered and self.T is not None and self.T >= self.soll + self.bcfg.stop_k - 1e-6
+                            and ts - ph["start"] > self.cfg.soll_settle_s)
 
     def _predict(self, ts):
         ph = self.phase
@@ -268,10 +287,10 @@ class WWObserver:
             cand = [p for t, p, _ in ph["preds"] if t <= ts - lead]
             if cand:
                 errs[str(lead)] = round(cand[-1] - ts)           # Vorhersage Pumpe-aus minus tatsächlich
-        overrun = ts - ph["reach"] if ph.get("reach") is not None else None
+        overrun = ts - ph["reach"] if ph.get("reach") is not None and not ph.get("no_overrun") else None
         curve = self._curve(ph, self.cfg.curve_step_s, end=ts)
         rec = {"start": round(ph["start"]), "end": round(ts), "dur_min": round(dur / 60, 1),
-               "soll": ph["soll"], "t_start": round(t0, 1) if t0 is not None else None, "t_end": round(t_end, 1),
+               "soll": ph["soll_rec"], "t_start": round(t0, 1) if t0 is not None else None, "t_end": round(t_end, 1),
                "dead_min": round(dead, 1) if dead is not None else None,
                "rate_k_h": round(rate, 1) if rate is not None else None,
                "lag_start_s": round(ph["lag_start_s"]) if ph["lag_start_s"] is not None else None,
@@ -283,7 +302,7 @@ class WWObserver:
         c1 = self._read_counters(ts)
         self._book_energy(rec, ph.get("c0"), c1)
         if dead is not None and rate is not None:
-            self.est.add_phase(dead, rate, ph["soll"])
+            self.est.add_phase(dead, rate, ph["soll_rec"])
         self.phases.append(rec)
         self.phases = self.phases[-self.cfg.max_phases:]
         if self.comp:
