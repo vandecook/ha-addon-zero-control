@@ -127,3 +127,25 @@ def test_negative_target_keeps_grid_import():
     assert d.limit_w == 550 and d.reason.startswith("runter")
     # ungeregelter WR wird abgezogen
     assert decide(Measurements(0, 0, 500, 100), c, 900, 999).limit_w == 450
+
+
+def test_deadband_holds_small_changes():
+    c = Config(ramp_up_delay_s=0, deadband_w=10)
+    for load in (590, 610):                       # bis 10 W Abweichung: nichts ändern
+        d = decide(Measurements(0, 0, load), c, 600, 99)
+        assert d.limit_w == 600 and d.reason == "halten (Totband)"
+    assert decide(Measurements(0, 0, 589), c, 600, 99).limit_w == 589
+    assert decide(Measurements(0, 0, 611), c, 600, 99).limit_w == 611
+
+
+def test_deadband_zero_sends_every_change():
+    c = Config(ramp_up_delay_s=0, deadband_w=0)
+    assert decide(Measurements(0, 0, 599), c, 600, 99).limit_w == 599
+    assert decide(Measurements(0, 0, 600), c, 600, 99).reason == "unverändert"
+
+
+def test_deadband_does_not_block_emergency_brake():
+    # 805 W Einspeisung: Überschreitung der harten Grenze wird trotz großem Totband sofort gesenkt
+    c = Config(target_feed_in_w=750, deadband_w=100)
+    d = decide(Measurements(805, 0, 1500), c, 1500, 0)
+    assert d.reason.startswith("NOTBREMSE") and d.limit_w < 1500

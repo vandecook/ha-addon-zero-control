@@ -93,8 +93,9 @@
     <label>WR-Limit Maximum (W)<input type="number" id="inverter_max_w"></label>
     <label>Anstieg je Schritt (W)<input type="number" id="ramp_up_w_per_step"></label>
     <label>Anstiegs-Verzögerung (s)<input type="number" id="ramp_up_delay_s"></label>
+    <label>Totband (W) – 0 = aus<input type="number" id="deadband_w" min="0" max="100"></label>
   </div>
-  <p><small>Geregelt wird auf die Ziel-Einspeisung (nie höher als Grenze − Sicherheitsbereich). Übersteigt die saldierte Einspeisung (AMIS Out − In) die harte Grenze, greift sofort die Notbremse. Absenken erfolgt sofort, Anheben gedämpft.</small></p>
+  <p><small>Geregelt wird auf die Ziel-Einspeisung (nie höher als Grenze − Sicherheitsbereich). Übersteigt die saldierte Einspeisung (AMIS Out − In) die harte Grenze, greift sofort die Notbremse. Absenken erfolgt sofort, Anheben gedämpft. Weicht das neue Limit höchstens um das Totband vom zuletzt gesendeten ab, wird nichts gesendet (die Notbremse ist ausgenommen).</small></p>
   <h3>Vorwarnung Warmwasser-Ende</h3>
   <div class="grid">
     <label>Vorwarnung
@@ -192,7 +193,7 @@
 <script>
 // Relative Pfade, damit es hinter dem Ingress-Präfix funktioniert.
 const LISTS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states", "ww_entities_power"];
-const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","ww_interval_s", "hk_interval_s","ww_reduce_pct","ww_warn_lead_s","ww_warn_max_s","ww_warn_rest_w"];
+const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","deadband_w","ww_interval_s", "hk_interval_s","ww_reduce_pct","ww_warn_lead_s","ww_warn_max_s","ww_warn_rest_w"];
 const TEXTS = ["mqtt_topic","limit_entity","inverter_online_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_defrost","hk_entity_last_run","ww_entity_heat","ww_entity_el"];
 let lists = {}, names = {};
 

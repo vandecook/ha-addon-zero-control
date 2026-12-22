@@ -12,6 +12,7 @@ class Config:
     ramp_up_w_per_step: float = 200
     ramp_up_delay_s: float = 10
     ww_reduce_pct: float = 75        # bei angekündigter WP-Abschaltung: Senkung um diesen Anteil der WP-Leistung
+    deadband_w: float = 10           # Totband: Änderungen bis zu diesem Betrag nicht senden (0 = aus)
 
 
 @dataclass
@@ -64,7 +65,12 @@ def decide(m: Measurements, cfg: Config, prev_limit_w: float,
         new = min(target, max(cut, cfg.inverter_min_w))
         return Decision(new, load, net_out, "NOTBREMSE: Einspeisung > Limit")
 
-    if target < prev_limit_w:  # runter immer sofort
+    # Totband: Kleinständerungen nicht senden; wirkt in beide Richtungen, nie auf die Notbremse.
+    # Verglichen wird mit dem zuletzt gesendeten Limit, langsame Drift wird also nachgezogen.
+    if 0 < abs(target - prev_limit_w) <= cfg.deadband_w:
+        return Decision(prev_limit_w, load, net_out, "halten (Totband)")
+
+    if target < prev_limit_w:  # runter sofort
         return Decision(target, load, net_out,
                         f"runter (WP-Abschaltung angekündigt, -{cut:.0f} W)" if announced else "runter (Last gesunken)")
 

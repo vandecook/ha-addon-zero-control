@@ -60,6 +60,7 @@ DEFAULTS = {
     "inverter_max_w": 1600,
     "ramp_up_w_per_step": 200,
     "ramp_up_delay_s": 10,
+    "deadband_w": 10,           # Totband: kleinere Änderungen nicht senden (0 = aus)
     "limit_mode": "mqtt",
     "mqtt_topic": "solar_main/powerlimiter/cmd/upper_power_limit",
     "limit_entity": "number.dynamic_power_limiter_total_upper_power_limit",
@@ -105,6 +106,7 @@ DEFAULTS = {
 NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w": (0, 1000), "target_feed_in_w": (-1000, 5000),
               "inverter_min_w": (0, 5000), "inverter_max_w": (0, 5000),
               "ramp_up_w_per_step": (10, 1000), "ramp_up_delay_s": (0, 600),
+              "deadband_w": (0, 100),
               "ww_interval_s": (1, 60), "hk_interval_s": (1, 60),
               "ww_reduce_pct": (0, 100), "ww_warn_lead_s": (10, 600), "ww_warn_max_s": (10, 1800),
               "ww_warn_rest_w": (0, 1000)}
@@ -309,7 +311,8 @@ def control_loop() -> None:
         o = load_config()
         cfg = Config(o["grid_limit_w"], o["safety_margin_w"], o["target_feed_in_w"],
                      o["inverter_min_w"], o["inverter_max_w"],
-                     o["ramp_up_w_per_step"], o["ramp_up_delay_s"], o["ww_reduce_pct"])
+                     o["ramp_up_w_per_step"], o["ramp_up_delay_s"], o["ww_reduce_pct"],
+                     o["deadband_w"])
         if prev is None:
             prev = float(cfg.inverter_min_w)  # konservativ starten
         grid_out, grid_in = get_w(o["sensor_grid_out"]), get_w(o["sensor_grid_in"])
