@@ -29,6 +29,15 @@ so viel Bezug als Reserve (z. B. −50 W), damit Lastsprünge nach unten seltene
 einspeisen. Bereich −1000 … Netz-Limit minus Sicherheitsbereich. Der Wert kostet etwa diese
 Leistung an Eigenverbrauch der PV, solange die Sonne mehr liefern könnte.
 
+## Totband
+
+Unter **Netz-Limit & Regelung → Totband** (Standard 10 W, Bereich 0 … 100, 0 = aus): Weicht das neu
+berechnete Limit höchstens um diesen Betrag vom zuletzt gesendeten ab, sendet das Add-on nichts
+(Meldung „halten (Totband)“). Das spart Funkbefehle an den WR. Verglichen wird mit dem zuletzt
+gesendeten Wert, eine langsame Drift wird also nachgezogen. Die Netzleistung darf dadurch um etwa
+diesen Betrag vom Ziel abweichen. Notbremse, Fail-safe und das Minimum bei WR-Wiederkehr sind
+ausgenommen.
+
 ## Vorzeichen der Netzleistung
 
 Live-Status, Diagramm, `api/history` (Spalte `grid_w`) und Log zeigen das Netz-Saldo AMIS In − Out:
