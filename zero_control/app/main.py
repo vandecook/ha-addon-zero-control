@@ -1,5 +1,6 @@
 """Add-on-Einstiegspunkt: Regelschleife (Thread) + Ingress-Weboberfläche."""
 import json
+import math
 import os
 import re
 import signal
@@ -47,6 +48,7 @@ def _note(r=None, err=None) -> None:
         _api["auth_fail"] = None
 CONFIG_FILE = os.environ.get("DYN_CONFIG_FILE", "/data/ui_config.json")
 WW_FILE = os.environ.get("DYN_WW_FILE", "/data/ww_history.json")
+SOC_FILE = os.environ.get("DYN_SOC_FILE", "/data/soc_last.json")
 UI_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
 ENTITY_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 
@@ -102,6 +104,9 @@ DEFAULTS = {
     "hk_entity_pump": "",        # Heizkreispumpe (binary), leer = nicht vorhanden
     "hk_entity_defrost": "binary_sensor.erdgeschoss_technikraum_lwz303_abtauen",
     "hk_entity_last_run": "",    # Sensor „Wärme letzter Lauf“ der Integration (Attribut runs), optional
+    # Speichertürme für das SOC-Diagramm (nur lesend):
+    # [{"name": "Turm 1", "soc_entity": "sensor.…", "units": [{"name": "Speicher 1", "soc_entity": "sensor.…"}]}]
+    "storage_towers": [],
 }
 NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w": (0, 1000), "target_feed_in_w": (-1000, 5000),
               "inverter_min_w": (0, 5000), "inverter_max_w": (0, 5000),
@@ -116,6 +121,7 @@ HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_defrost", "hk_entity_last_run"]  
 OPT_ENTITY_KEYS = HK_ENTITY_KEYS + ["ww_entity_heat", "ww_entity_el", "inverter_online_entity"]
 LIST_KEYS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states",
              "ww_entities_power"]
+MAX_TOWERS, MAX_UNITS = 8, 16
 
 lock = threading.Lock()
 status = {"ts": None, "msg": "startet ...", "dry_run": True}
@@ -125,6 +131,9 @@ hk_status = {"enabled": False, "msg": "startet ..."}
 HIST_S = 3600
 HIST_FLAG_WARN, HIST_FLAG_BRAKE, HIST_FLAG_FAILSAFE, HIST_FLAG_OFFLINE = 1, 2, 4, 8
 reg_hist = deque(maxlen=4000)   # [ts, Netz-Saldo (Bezug +, Einspeisung −), Limit, WR geregelt, WR ungeregelt, Hauslast, WP, Flags, AMIS In, AMIS Out]
+# SOC-Verlauf, gleiche Dauer wie reg_hist: [ts, {Entität: [SOC, 1 = nicht verfügbar (letzter gültiger Wert)]}]
+soc_hist = deque(maxlen=4000)
+soc_last = {}                    # Entität -> [letzter gültiger SOC, ts]; überlebt Neustarts (SOC_FILE)
 _entity_cache = {"ts": 0, "data": []}
 
 
@@ -166,6 +175,8 @@ def validate(new: dict) -> dict:
         elif k in ENTITY_KEYS:
             if not isinstance(v, str) or not ENTITY_RE.match(v):
                 raise ValueError(f"{k}: ungültige Entity-ID {v!r}")
+        elif k == "storage_towers":
+            v = _validate_towers(v)
         elif k in LIST_KEYS:
             if not isinstance(v, list) or not all(isinstance(e, str) and ENTITY_RE.match(e) for e in v):
                 raise ValueError(f"{k}: ungültige Entity-ID in Liste")
@@ -178,6 +189,41 @@ def validate(new: dict) -> dict:
         raise ValueError("Sicherheitsbereich muss kleiner als das Netz-Limit sein")
     if out["target_feed_in_w"] > out["grid_limit_w"] - out["safety_margin_w"]:
         raise ValueError("Ziel-Einspeisung darf höchstens Netz-Limit minus Sicherheitsbereich sein")
+    return out
+
+
+def _validate_towers(v) -> list:
+    """Speichertürme mit zugeordneten Subspeichern prüfen und auf die bekannten Felder reduzieren."""
+    def name(d):
+        n = d.get("name") if isinstance(d, dict) else None
+        if not isinstance(n, str) or not n.strip() or len(n.strip()) > 40:
+            raise ValueError("Speicher: jeder Turm und Subspeicher braucht einen Namen (höchstens 40 Zeichen)")
+        return n.strip()
+
+    def entity(d, label, optional=False):
+        e = d.get("soc_entity", "")
+        if optional and e == "":
+            return e
+        if not isinstance(e, str) or not ENTITY_RE.match(e):
+            raise ValueError(f"{label}: ungültige SOC-Entität {e!r}")
+        return e
+
+    if not isinstance(v, list) or len(v) > MAX_TOWERS:
+        raise ValueError(f"Höchstens {MAX_TOWERS} Speichertürme")
+    out = []
+    for t in v:
+        tn = name(t)
+        units = t.get("units", [])
+        if not isinstance(units, list) or len(units) > MAX_UNITS:
+            raise ValueError(f"{tn}: höchstens {MAX_UNITS} Subspeicher")
+        tower = {"name": tn, "soc_entity": entity(t, tn, optional=True),
+                 "units": [{"name": name(u), "soc_entity": entity(u, f"{tn} / {name(u)}")} for u in units]}
+        if not tower["soc_entity"] and not tower["units"]:
+            raise ValueError(f"{tn}: SOC-Entität des Turms oder mindestens ein Subspeicher nötig")
+        out.append(tower)
+    ids = [e for t in out for e in [t["soc_entity"]] + [u["soc_entity"] for u in t["units"]] if e]
+    if len(ids) != len(set(ids)):
+        raise ValueError("Speicher: jede SOC-Entität darf nur einmal zugeordnet sein")
     return out
 
 
@@ -256,7 +302,10 @@ def history(raw_path: str):
     with lock:
         now = time.time()
         pts = [p for p in reg_hist if now - p[0] <= mins * 60]
-    return 200, {"now": now, "min": mins, "grid_limit_w": o["grid_limit_w"],
+    with lock:
+        soc = [p for p in soc_hist if now - p[0] <= mins * 60]
+        last = dict(soc_last)
+    return 200, {"now": now, "min": mins, "towers": o["storage_towers"], "soc_pts": soc, "soc_last": last, "grid_limit_w": o["grid_limit_w"],
                  "ceiling_w": min(o["target_feed_in_w"], o["grid_limit_w"] - o["safety_margin_w"]),
                  "cols": ["ts", "grid_w", "limit_w", "inverter_ac_w", "inverter_unc_w", "house_load_w", "wp_w", "flags",
                           "grid_in_w", "grid_out_w"],
@@ -633,6 +682,70 @@ def hk_loop() -> None:
         time.sleep(max(1, o["hk_interval_s"]))
 
 
+# ---------- Speicher-SOC (nur lesend, eigener Thread, damit langsame Abfragen die Regelung nicht verzögern) ----------
+def soc_entities(towers: list) -> list:
+    return [e for t in towers for e in [t["soc_entity"]] + [u["soc_entity"] for u in t["units"]] if e]
+
+
+def load_soc_last() -> dict:
+    try:
+        with open(SOC_FILE, encoding="utf-8") as f:
+            return {k: v for k, v in json.load(f).items() if isinstance(v, list) and len(v) == 2}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def save_soc_last(data: dict) -> None:
+    try:
+        tmp = SOC_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        os.replace(tmp, SOC_FILE)
+    except OSError as e:
+        print(f"SOC-Werte nicht gespeichert: {e}", flush=True)
+
+
+def sample_soc(towers: list, now: float) -> bool:
+    """Alle SOC-Entitäten einmal lesen und in den Verlauf schreiben; True, wenn sich ein gültiger Wert geändert hat.
+
+    Nicht verfügbar (unavailable/unknown/außerhalb 0…100) = letzter gültiger Wert mit Kennung 1.
+    Gab es noch nie einen gültigen Wert, fehlt die Entität in diesem Takt."""
+    values = {e: get_w(e) for e in soc_entities(towers)}
+    changed, row = False, {}
+    with lock:
+        for e, v in values.items():
+            if v is not None and math.isfinite(v) and 0 <= v <= 100:
+                changed = changed or soc_last.get(e, [None])[0] != v
+                soc_last[e] = [v, round(now, 1)]
+                row[e] = [v, 0]
+            elif e in soc_last:
+                row[e] = [soc_last[e][0], 1]
+        if values:
+            soc_hist.append([round(now, 1), row])
+        while soc_hist and now - soc_hist[0][0] > HIST_S:
+            soc_hist.popleft()
+    return changed
+
+
+def soc_loop() -> None:
+    with lock:
+        soc_last.update(load_soc_last())
+    saved = time.time()
+    while True:
+        o = load_config()
+        try:
+            changed = sample_soc(o["storage_towers"], time.time())
+            # zusätzlich alle 10 min sichern, damit der Zeitpunkt des letzten gültigen Werts stimmt
+            if changed or (o["storage_towers"] and time.time() - saved > 600):
+                with lock:
+                    data = dict(soc_last)
+                save_soc_last(data)
+                saved = time.time()
+        except Exception as e:  # Anzeige darf die Regelung nie beeinflussen
+            print(f"SOC-Erfassung Fehler: {e!r}", flush=True)
+        time.sleep(o["interval_s"])
+
+
 # ---------- Weboberfläche (Ingress) ----------
 class Handler(BaseHTTPRequestHandler):
     def _send(self, code, body, ctype="application/json"):
@@ -701,6 +814,7 @@ def main() -> None:
     threading.Thread(target=control_loop, daemon=True).start()
     threading.Thread(target=ww_loop, daemon=True).start()
     threading.Thread(target=hk_loop, daemon=True).start()
+    threading.Thread(target=soc_loop, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", 8099), Handler).serve_forever()
 
 
