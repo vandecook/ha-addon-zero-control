@@ -4,6 +4,8 @@
 
 ### Behoben
 
+- Die Netzgrenze gilt jetzt für AMIS Out selbst statt für den Saldo: Das WR-Limit wird vorbeugend so begrenzt, dass Out
+  unter Grenze minus Sicherheitsbereich bleibt; auch die Notbremse reagiert auf Out.
 - Notbremse und Fail-safe senden das Limit auch dann, wenn es rechnerisch schon am Minimum steht.
 - Wechsel von Dry-Run auf Live (oder auf ein anderes Topic bzw. eine andere Limit-Entität) gleicht das WR-Limit ab.
 - Eingefrorene AMIS-Messwerte lösen den Fail-safe aus.
