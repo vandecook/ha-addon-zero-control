@@ -13,6 +13,7 @@
 ### Neu
 
 - Einstellungen „Limit wiederholen“ (Standard 60 s) und „AMIS-Messwert höchstens alt“ (Standard 120 s).
+- Die Weboberfläche zeigt neben dem Titel die laufende Version.
 - Beim Beenden des Add-ons wird das minimale WR-Limit gesendet.
 
 ### Geändert

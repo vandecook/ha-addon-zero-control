@@ -52,6 +52,23 @@ CONFIG_FILE = os.environ.get("DYN_CONFIG_FILE", "/data/ui_config.json")
 WW_FILE = os.environ.get("DYN_WW_FILE", "/data/ww_history.json")
 SOC_FILE = os.environ.get("DYN_SOC_FILE", "/data/soc_last.json")
 UI_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui.html")
+
+
+def read_version() -> str:
+    """Add-on-Version aus config.yaml (einzige Quelle; das Dockerfile kopiert sie neben main.py); leer = unbekannt."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (os.path.join(here, "config.yaml"), os.path.join(here, "..", "config.yaml")):
+        try:
+            with open(path, encoding="utf-8") as f:
+                m = re.search(r'^version:\s*["\']?([^"\'\s#]+)', f.read(), re.M)
+            if m:
+                return m.group(1)
+        except OSError:
+            pass
+    return ""
+
+
+VERSION = read_version()
 ENTITY_RE = re.compile(r"^[a-z_]+\.[a-z0-9_]+$")
 
 DEFAULTS = {
@@ -907,7 +924,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, load_config())
         elif path.endswith("/api/status"):
             with lock:
-                self._send(200, dict(status, api_error=_api["auth_fail"]))
+                self._send(200, dict(status, api_error=_api["auth_fail"], version=VERSION))
         elif path.endswith("/api/ww"):
             with lock:
                 self._send(200, dict(ww_status, api_error=_api["auth_fail"]))
@@ -942,7 +959,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main() -> None:
     cfg = load_config()
-    print(f"Start: Limit {cfg['grid_limit_w']} W, Reserve {cfg['safety_margin_w']} W, Ziel {cfg['target_feed_in_w']} W, "
+    print(f"Start Version {VERSION or 'unbekannt'}: Limit {cfg['grid_limit_w']} W, Reserve {cfg['safety_margin_w']} W, Ziel {cfg['target_feed_in_w']} W, "
           f"dry_run={cfg['dry_run']}", flush=True)
     if not TOKEN:
         print("WARNUNG: SUPERVISOR_TOKEN nicht gefunden -> alle HA-API-Aufrufe scheitern mit 401. "
