@@ -10,6 +10,8 @@ zusätzlich einen Warmwasser-Schätzer. Konfiguration über die Weboberfläche (
 2. Diese URL hinzufügen: `https://github.com/vandecook/ha-addon-zero-control`
 3. **Nulleinspeisung Plus** installieren und starten.
 
+Welche Version läuft, steht in der Weboberfläche neben dem Titel und in der ersten Zeile des Logs.
+
 ## Nur senden, wenn der WR online ist (optional)
 
 Unter **Betrieb → Nur senden, wenn WR online**: eine Entität, die „on“ ist, solange der WR

@@ -384,3 +384,11 @@ def test_ww_history_is_saved_beyond_max_phases_and_after_tail(monkeypatch):
     assert saves[0][-1]["start"] == 1000000 and saves[0][-1]["tail_s"] is None
     assert saves[1][-1]["tail_s"] == 60 and "warn_lead_s" in saves[1][-1]
     assert not any(k.startswith("_") for p in saves for k in p[-1])
+
+
+def test_version_comes_from_config_yaml_and_is_in_the_image():
+    root = os.path.join(os.path.dirname(__file__), "..", "zero_control")
+    with open(os.path.join(root, "config.yaml"), encoding="utf-8") as f:
+        assert f'version: "{main.VERSION}"' in f.read() and main.VERSION
+    with open(os.path.join(root, "Dockerfile"), encoding="utf-8") as f:
+        assert "COPY config.yaml /app/config.yaml" in f.read()
