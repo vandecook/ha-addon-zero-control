@@ -526,7 +526,7 @@ function drawAvail(geo) {
       }
       prev = p[0];
     }
-    g += `<text x="${L}" y="${y + 11}">${esc(s.label)}</text><text x="${W - R}" y="${y + 11}" text-anchor="end">${total ? Math.round(up / total * 100) + " % verfügbar" : "–"}</text>`;
+    g += `<text x="${L}" y="${y + 11}">${esc(s.label)}</text><text x="${W - R}" y="${y + 11}" text-anchor="end">${total ? Math.round(up / total * 100) + " % der Zeit erreichbar" : "–"}</text>`;
     g += spans.map(a => `<rect x="${geo.x(a.from).toFixed(1)}" y="${y + 15}" width="${(geo.x(a.to) - geo.x(a.from)).toFixed(1)}" height="8" fill="${a.off ? "url(#soc_hatch)" : s.col}"${a.off ? ' data-off="1"' : ""}/>`).join("");
   });
   svg.innerHTML = g + `<line id="soc_av_cur" y1="0" y2="${H}" stroke="currentColor" stroke-opacity=".5" style="display:none"/>`;
@@ -544,7 +544,7 @@ function drawSOCLegend(S) {
   $("soc_lg").innerHTML = ((h && h.towers) || []).map((t, i) => {
     const rows = S.map((s, k) => s.tower !== i ? "" : `<label class="${s.sub ? "sub" : ""}"><input type="checkbox"${socHidden.has(s.id) ? "" : " checked"} onchange="socToggle(${k},this.checked)"><i style="border-color:${s.col};border-top-width:${s.sub ? 2 : 4}px"></i>${esc(s.name)} ${value(s.id)}</label>`).join("");
     return `<div>${t.soc_entity ? "" : `<b>${esc(t.name)}</b>`}${rows}</div>`;
-  }).join("") + (S.length ? `<small>durchgezogen = gemessen · gepunktet = nicht verfügbar, letzter gültiger Wert</small>` : "");
+  }).join("") + (S.length ? `<small>durchgezogen = gemessen · gepunktet = nicht verfügbar, letzter gültiger Wert<br>Balken: Zeitanteil mit gültigem Messwert (nicht der Ladestand) · schraffiert = nicht verfügbar</small>` : "");
 }
 
 function median(a) { if (!a.length) return 5; const s = [...a].sort((p, q) => p - q); return s[Math.floor(s.length / 2)]; }
