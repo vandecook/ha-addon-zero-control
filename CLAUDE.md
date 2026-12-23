@@ -6,7 +6,7 @@ Regelt das Hoymiles-WR-Limit (nicht-persistent, per MQTT; kein DPL im Kreis), pl
 - Tests: `python -m pytest tests`
 - Bei Änderungen am Verhalten `zero_control/DOCS.md` nachziehen
 - Vorzeichen: Bezug positiv, Einspeisung negativ (Saldo = In − Out). Ausnahmen: `controller.py` (`net_out`) und „Ziel-Einspeisung“ zählen Einspeisung positiv
-- Einspeisung nie aus AMIS-Out allein, immer Saldo
+- Netzgrenze (800 W) gilt für AMIS Out selbst, nicht für den Saldo: Out darf sie nie überschreiten, auch bei gleichzeitigem Bezug auf anderen Phasen. Der Saldo ist nur das Regelziel (Ziel-Einspeisung)
 - WW-Schätzer bleibt im Add-on und frei von HA-Abhängigkeiten
 
 ## Versionierung und Git
