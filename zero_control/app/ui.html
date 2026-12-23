@@ -309,10 +309,13 @@ async function refresh() {
     $("st_wro_sub").textContent = !s.inverter_online_checked ? "keine Online-Entität" : s.inverter_online ? "Limit wird gesendet" : "Limit wird nicht gesendet";
     $("st_wru").textContent = f(s.inverter_unc_w);
     $("st_wrl").textContent = f(s.limit_w);
+    const over = s.grid_out_w != null && s.grid_limit_w != null && s.grid_out_w > s.grid_limit_w;
     $("live").innerHTML = [
-      ["Netz (Bezug +, Einspeisung −)", f(s.grid_w)], ["Hauslast", f(s.house_load_w)],
+      ["AMIS In (Bezug)", f(s.grid_in_w)],
+      ["AMIS Out (Einspeisung)", f(s.grid_out_w), s.grid_limit_w == null ? "" : "Grenze " + f(s.grid_limit_w), over ? "#e53935" : ""],
+      ["Netz-Saldo (Bezug +, Einspeisung −)", f(s.grid_w)], ["Hauslast", f(s.house_load_w)],
       ["Ziel Netz", f(s.ceiling_w == null ? null : -s.ceiling_w)],
-      ["WP-Vorwarnung", s.ww_announced_drop_w ? "−" + f(s.ww_cut_w) + " von " + f(s.ww_announced_drop_w) : "–"]].map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join("");
+      ["WP-Vorwarnung", s.ww_announced_drop_w ? "−" + f(s.ww_cut_w) + " von " + f(s.ww_announced_drop_w) : "–"]].map(([k, v, sub, col]) => `<div>${k}<b${col ? ` style="color:${col}"` : ""}>${v}</b>${sub ? `<small>${sub}</small>` : ""}</div>`).join("");
     $("reason").textContent = (s.msg || "") + (s.ts ? " · " + new Date(s.ts * 1000).toLocaleTimeString() : "");
     $("observed").innerHTML = Object.entries(s.observed || {}).map(([k, v]) =>
       `<span class="chip" style="padding-right:10px" title="${esc(k)}">${esc(names[k] || k)}: <b>${esc(v ?? "n/a")}</b></span>`).join("");

@@ -471,7 +471,8 @@ def failsafe(o: dict, st, online: bool, msg: str, inv=None, unc=None, grid_in=No
             msg += f" (Setzen fehlgeschlagen: {e})"
     st.failsafe, st.prev, st.last_change = True, float(minimum), now
     with lock:
-        status.update(ts=now, msg=msg, dry_run=o["dry_run"], limit_w=st.prev,
+        status.update(ts=now, msg=msg, dry_run=o["dry_run"], limit_w=st.prev, grid_limit_w=o["grid_limit_w"],
+                      grid_in_w=grid_in, grid_out_w=grid_out, grid_w=None, house_load_w=None,   # keine alten Werte zeigen
                       inverter_online=online, inverter_online_checked=bool(o["inverter_online_entity"]))
         record_hist(now, None, st.prev, inv, unc, None,
                     HIST_FLAG_FAILSAFE | (0 if online else HIST_FLAG_OFFLINE), grid_in, grid_out)
@@ -536,7 +537,7 @@ def control_step(o: dict, st) -> None:
             msg = f"Setzen fehlgeschlagen: {e}"
     with lock:
         status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=st.prev,
-                      grid_out_w=grid_out, grid_in_w=grid_in, inverter_w=inv + unc,
+                      grid_out_w=grid_out, grid_in_w=grid_in, grid_limit_w=o["grid_limit_w"], inverter_w=inv + unc,
                       inverter_ac_w=inv, inverter_unc_w=unc,
                       house_load_w=d.house_load_w, grid_w=d.grid_w,
                       ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed,
