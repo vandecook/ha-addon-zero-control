@@ -55,15 +55,20 @@ def decide(m: Measurements, cfg: Config, prev_limit_w: float,
     cut = min(max(cfg.ww_reduce_pct, 0.0), 100.0) / 100 * max(m.announced_drop_w, 0.0)
     # Soll-Erzeugung gesamt = Hauslast + Ziel-Einspeisung; Anteil der ungeregelten WR abziehen
     target = ceiling + load - cut - m.uncontrolled_ac_w
-    target = min(max(target, cfg.inverter_min_w), cfg.inverter_max_w)
+    # Harte Grenze: AMIS Out selbst, nicht der Saldo (Bezug auf anderen Phasen hebt sie nicht auf).
+    # Der WR erhöht Out höchstens um seine Mehrleistung. Bezogen wird auf die gemessene WR-Leistung, nicht auf das
+    # letzte Limit: So bleibt Out auch dann unter der Grenze, wenn der WR erst später bis zum Limit hochfährt.
+    out_cap = m.inverter_ac_w + cfg.grid_limit_w - cfg.safety_margin_w - m.grid_out_w
+    limited = out_cap < min(target, cfg.inverter_max_w)
+    target = min(max(min(target, out_cap), cfg.inverter_min_w), cfg.inverter_max_w)
 
-    # Notbremse: saldierte Einspeisung über dem Limit -> sofort um Überschreitung (+Reserve) senken.
-    # Saldo statt Out allein: AMIS Out/In sind nicht saldiert, eine Phase kann einspeisen,
-    # während eine andere mehr bezieht (dann ist die echte Einspeisung kleiner).
-    if net_out > cfg.grid_limit_w:
-        cut = prev_limit_w - (net_out - ceiling)
-        new = min(target, max(cut, cfg.inverter_min_w))
-        return Decision(new, load, net_out, "NOTBREMSE: Einspeisung > Limit")
+    # Notbremse: AMIS Out über dem Limit -> sofort senken, ohne Totband. Liegt auch der Saldo darüber,
+    # zusätzlich um die Überschreitung (+Reserve) unter das letzte Limit.
+    if m.grid_out_w > cfg.grid_limit_w:
+        new = min(target, prev_limit_w)
+        if net_out > cfg.grid_limit_w:
+            new = min(new, max(prev_limit_w - (net_out - ceiling), cfg.inverter_min_w))
+        return Decision(new, load, net_out, "NOTBREMSE: AMIS Out > Limit")
 
     # Totband: Kleinständerungen nicht senden; wirkt in beide Richtungen, nie auf die Notbremse.
     # Verglichen wird mit dem zuletzt gesendeten Limit, langsame Drift wird also nachgezogen.
@@ -71,6 +76,8 @@ def decide(m: Measurements, cfg: Config, prev_limit_w: float,
         return Decision(prev_limit_w, load, net_out, "halten (Totband)")
 
     if target < prev_limit_w:  # runter sofort
+        if limited:
+            return Decision(target, load, net_out, "runter (AMIS Out an der Grenze)")
         return Decision(target, load, net_out,
                         f"runter (WP-Abschaltung angekündigt, -{cut:.0f} W)" if announced else "runter (Last gesunken)")
 
@@ -80,13 +87,7 @@ def decide(m: Measurements, cfg: Config, prev_limit_w: float,
     if target > prev_limit_w:  # rauf gedämpft
         if seconds_since_change < cfg.ramp_up_delay_s:
             return Decision(prev_limit_w, load, net_out, "halten (Anstiegsverzögerung)")
-        # Schrittbegrenzung: Springt der WR nach dem Schritt sofort auf das neue Limit,
-        # darf die Einspeisung die harte Grenze (minus Sicherheitsbereich) nicht überschreiten.
-        hard = cfg.grid_limit_w - cfg.safety_margin_w
-        safe_max = m.inverter_ac_w + hard - max(net_out, 0.0) if net_out > 0 else m.inverter_ac_w + hard
-        new = min(target, prev_limit_w + cfg.ramp_up_w_per_step, safe_max)
-        if new <= prev_limit_w:
-            return Decision(prev_limit_w, load, net_out, "halten (Schritt würde Netz-Limit reißen)")
+        new = min(target, prev_limit_w + cfg.ramp_up_w_per_step)   # target ist schon durch out_cap begrenzt
         return Decision(new, load, net_out, "rauf (Rampe)")
 
     return Decision(prev_limit_w, load, net_out, "unverändert")

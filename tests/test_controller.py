@@ -37,13 +37,21 @@ def test_emergency_brake():
     assert d.limit_w <= 1500 - (900 - 750)
 
 
-def test_emergency_brake_uses_net():
-    # Out 1217 W auf einer Phase, gleichzeitig 1286 W Bezug: Saldo -69 W -> keine Notbremse
+def test_emergency_brake_uses_out_not_net():
+    # Out 1217 W auf einer Phase, gleichzeitig 1286 W Bezug: Saldo +69 W, Out aber über der Grenze -> Notbremse
     d = decide(Measurements(1217, 1286, 1071, 25), ZERO, 1466, 999)
-    assert not d.reason.startswith("NOTBREMSE")
-    # Saldo 1205 W über 800 W -> Notbremse um die Überschreitung
+    assert d.reason.startswith("NOTBREMSE") and d.limit_w == 1071 + 750 - 1217
+    # Auch der Saldo über 800 W: zusätzlich um die Überschreitung unter das letzte Limit
     d = decide(Measurements(1286, 81, 1508, 26), ZERO, 1600, 999)
     assert d.reason.startswith("NOTBREMSE") and d.limit_w <= 1600 - (1205 - 0)
+
+
+def test_limit_capped_by_amis_out_with_import_on_other_phases():
+    # 23.12. 10:23: Out 215 W, Bezug 856 W, WR 756 W bei Limit 1474 W. Fährt der WR hoch, darf Out nur bis 750 W steigen
+    d = decide(Measurements(215, 856, 756, 89), ZERO, 1474, 999)
+    assert d.limit_w == 756 + 750 - 215 and "AMIS Out" in d.reason
+    # Rampe nach oben endet ebenfalls dort
+    assert decide(Measurements(700, 1300, 900), ZERO, 900, 999).limit_w == 950
 
 
 def test_grid_w_is_import_positive():
@@ -104,20 +112,17 @@ def test_announced_wp_stop_blocks_ramp_up():
     assert d.reason.startswith("halten")
 
 
-def test_step_never_allows_feed_in_above_hard_limit():
+def test_limit_never_allows_out_above_hard_limit():
     import random
     rnd = random.Random(1)
     for _ in range(5000):
-        c = Config(target_feed_in_w=rnd.choice([0, 300, 700]), ramp_up_delay_s=0,
+        c = Config(target_feed_in_w=rnd.choice([0, 300, 700]), ramp_up_delay_s=0, deadband_w=rnd.choice([0, 10]),
                    ramp_up_w_per_step=rnd.choice([50, 200, 1000]))
-        inv, unc = rnd.uniform(0, 1600), rnd.uniform(0, 400)
-        net = rnd.uniform(-1500, 700)  # >0 Einspeisung
-        m = Measurements(max(net, 0), max(-net, 0), inv, unc)
-        prev = rnd.uniform(100, 1600)
-        new = decide(m, c, prev, 99).limit_w
-        if new > prev:  # Anhebung: Worst Case = WR springt sofort auf neues Limit
-            worst = max(net, 0) + (new - inv)
-            assert worst <= c.grid_limit_w - c.safety_margin_w + 1e-6
+        inv, out = rnd.uniform(0, 1600), rnd.uniform(0, 1300)
+        m = Measurements(out, rnd.uniform(0, 1500), inv, rnd.uniform(0, 400))
+        new = decide(m, c, rnd.uniform(100, 1600), 99).limit_w
+        if new > c.inverter_min_w:  # Worst Case: der WR springt sofort auf das Limit, Out steigt um die volle Mehrleistung
+            assert out + (new - inv) <= c.grid_limit_w - c.safety_margin_w + c.deadband_w + 1e-6
 
 
 def test_negative_target_keeps_grid_import():

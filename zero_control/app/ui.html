@@ -118,7 +118,7 @@
     <label>Limit wiederholen nach (s) – 0 = aus<input type="number" id="limit_resend_s" min="0" max="3600"></label>
     <label>AMIS-Messwert höchstens alt (s) – 0 = nicht prüfen<input type="number" id="amis_max_age_s" min="0" max="3600"></label>
   </div>
-  <p><small>Geregelt wird auf die Ziel-Einspeisung (nie höher als Grenze − Sicherheitsbereich). Übersteigt die saldierte Einspeisung (AMIS Out − In) die harte Grenze, greift sofort die Notbremse. Absenken erfolgt sofort, Anheben gedämpft. Weicht das neue Limit höchstens um das Totband vom zuletzt gesendeten ab, wird nichts gesendet (die Notbremse ist ausgenommen).</small></p>
+  <p><small>Geregelt wird auf die Ziel-Einspeisung (nie höher als Grenze − Sicherheitsbereich). Die harte Grenze gilt für AMIS Out selbst, auch wenn auf anderen Phasen gleichzeitig bezogen wird: Das Limit wird so begrenzt, dass Out höchstens Grenze − Sicherheitsbereich erreicht. Liegt Out trotzdem über der Grenze, greift sofort die Notbremse. Absenken erfolgt sofort, Anheben gedämpft. Weicht das neue Limit höchstens um das Totband vom zuletzt gesendeten ab, wird nichts gesendet (die Notbremse ist ausgenommen).</small></p>
   <h3>Vorwarnung Warmwasser-Ende</h3>
   <div class="grid">
     <label>Vorwarnung
@@ -434,7 +434,7 @@ function drawRG() {
     if (p[7] & 4) g += `<rect x="${x(p[0])}" y="${T}" width="${Math.max(x(nx) - x(p[0]), 1)}" height="${H - T - B}" fill="#888" opacity=".25"/>`;
     if (p[7] & 2) g += `<line x1="${x(p[0])}" x2="${x(p[0])}" y1="${T}" y2="${H - B}" stroke="#e53935" stroke-width="1.5"/>`;
   });
-  g += `<line x1="${L}" x2="${W - R}" y1="${y(gLim)}" y2="${y(gLim)}" stroke="#e53935" stroke-dasharray="6 3"/><text x="${W - R - 4}" y="${y(gLim) - 3}" text-anchor="end" style="fill:#e53935">Netzgrenze ${h.grid_limit_w} W Einspeisung</text>`;
+  g += `<line x1="${L}" x2="${W - R}" y1="${y(gLim)}" y2="${y(gLim)}" stroke="#e53935" stroke-dasharray="6 3"/><text x="${W - R - 4}" y="${y(gLim) - 3}" text-anchor="end" style="fill:#e53935">Grenze AMIS Out ${h.grid_limit_w} W</text>`;
   g += `<line x1="${L}" x2="${W - R}" y1="${y(gZiel)}" y2="${y(gZiel)}" stroke="#43a047" stroke-dasharray="3 3"/><text x="${W - R - 4}" y="${y(gZiel) - 3}" text-anchor="end" style="fill:#43a047">${h.ceiling_w < 0 ? "Ziel " + (-h.ceiling_w) + " W Bezug" : h.ceiling_w > 0 ? "Ziel " + h.ceiling_w + " W Einspeisung" : "Ziel 0 W"}</text>`;
   g += line(8, "#ec407a", 1.2) + line(amisOut, "#c0a000", 1.2) + line(6, "#8e24aa", 1.2, "2 2") + line(5, "#9e9e9e", 1.5) + line(tot, "#03a9f4", 2) + line(2, "#03a9f4", 1.5, "6 3", true) +
     `<defs><clipPath id="rg_up"><rect x="0" y="0" width="${W}" height="${y(0)}"/></clipPath><clipPath id="rg_dn"><rect x="0" y="${y(0)}" width="${W}" height="${H - y(0)}"/></clipPath></defs>` +

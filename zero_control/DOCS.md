@@ -37,7 +37,7 @@ Andere Automationen sollten dieses Limit nicht ebenfalls setzen.
   sendet das Add-on zuerst das minimale WR-Limit und regelt dann über die Rampe hoch.
 - **Limit wiederholen** (Standard 60 s, 0 = aus): Das gültige Limit wird spätestens nach dieser Zeit erneut
   gesendet, auch ohne Änderung. So wirkt ein verlorener Funkbefehl nicht dauerhaft.
-- **Notbremse:** Solange die Einspeisung über der harten Grenze liegt, wird in jedem Regeltakt gesendet.
+- **Notbremse:** Solange AMIS Out über der harten Grenze liegt, wird in jedem Regeltakt gesendet.
 - **AMIS-Messwert höchstens alt** (Standard 120 s, 0 = nicht prüfen): Melden AMIS In und Out so lange beide
   nichts Neues, gilt die Messung als ausgefallen (Fail-safe). Es zählt der jüngere der beiden Werte, weil
   einer oft stundenlang auf 0 W steht.
@@ -46,6 +46,18 @@ Andere Automationen sollten dieses Limit nicht ebenfalls setzen.
 - **Beenden:** Beim Stoppen, Neustart oder Update des Add-ons wird das minimale WR-Limit gesendet. Wer das
   Add-on dauerhaft stoppt, muss das Limit danach selbst wieder anheben. Bei einem Absturz oder Stromausfall
   des HA-Rechners geht das nicht, dann bleibt das letzte Limit stehen.
+
+## Netzgrenze: AMIS Out
+
+Die harte Grenze des Netzbetreibers (Standard 800 W) gilt für den Messwert **AMIS Out**, nicht für den Saldo. Speist
+der WR auf einer Phase ein, während andere Phasen beziehen, steigt Out, obwohl der Saldo um 0 W liegt.
+
+- Das WR-Limit wird laufend auf *gemessene WR-Leistung + (Grenze − Sicherheitsbereich − AMIS Out)* begrenzt.
+  Out bleibt damit auch dann darunter, wenn der WR erst später bis zum Limit hochfährt (Wolken, Speicher).
+- Liegt Out über der Grenze, greift die Notbremse.
+- Folge: Der WR deckt große Lasten auf anderen Phasen nur noch so weit, wie Out es zulässt; der Rest wird bezogen.
+- Schaltet eine große Last auf der Einspeisephase des WR ab, kann Out weiterhin für einige Sekunden über die Grenze
+  steigen, bis der WR dem neuen Limit folgt.
 
 ## Ziel-Einspeisung
 
@@ -72,9 +84,9 @@ Einspeisung positiv.
 ## Live-Diagramm der Regelung
 
 Unter **Live-Status → Verlauf der Regelung** (10, 30 oder 60 min, alle 5 s aktualisiert):
-Netzleistung aus dem Saldo (über 0 rot = Bezug, unter 0 orange = Einspeisung; Netzgrenze daher bei −800 W), die beiden
+Netzleistung aus dem Saldo (über 0 rot = Bezug, unter 0 orange = Einspeisung), die beiden
 AMIS-Messwerte einzeln (In positiv, Out negativ gezeichnet; nicht saldiert, daher oft gleichzeitig ≠ 0), WR gesamt (geregelt + ungeregelt), WR-Limit, Hauslast und
-WP-Leistung, dazu Netzgrenze und Ziel. Lila hinterlegt = WP-Vorwarnung aktiv, rote Striche =
+WP-Leistung, dazu die Grenze für AMIS Out (bei −800 W; maßgeblich ist die Out-Linie, nicht der Saldo) und das Ziel. Lila hinterlegt = WP-Vorwarnung aktiv, rote Striche =
 Notbremse, grau = Fail-safe (AMIS-Messwert fehlt). Mit der Maus zeigt die Zeile darunter die Werte
 des Regeltakts. Der Verlauf liegt nur im Speicher (höchstens 60 min) und ist nach einem Neustart
 leer; abrufbar unter `api/history?min=<Minuten>`.
