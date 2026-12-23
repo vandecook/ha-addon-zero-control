@@ -17,3 +17,8 @@ Regelt das Hoymiles-WR-Limit (nicht-persistent, per MQTT; kein DPL im Kreis), pl
 - Eigener Branch je Änderung, vorher `main` hineinholen, Tests grün, PR nach `main`.
 - Release nur auf meine Anweisung nach Hardware-Test: `-dev.N` entfernen, `zero_control/CHANGELOG.md` ergänzen, per PR nach `main`, Tag `vX.Y.Z`, GitHub-Release.
 - Commits: `typ(scope): …`, Scopes: regelung, waermepumpe, warmwasser, speicher, ui.
+
+## Model use
+
+- Delegate simple search tasks (finding files, symbols, usages or text in the repo) to a subagent with `model: haiku`. This counts as an explicit request to use a subagent.
+- Do a single quick lookup directly, and keep analysis and decisions in the main session.
