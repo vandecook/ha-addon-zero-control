@@ -193,9 +193,10 @@ def test_should_send_only_online_and_resends_after_reconnect():
     assert main.should_send(400, 400.0, True, True)             # wieder online: neu senden
 
 
-def run_loop(monkeypatch, ticks, fail_sends=()):
+def run_loop(monkeypatch, ticks, fail_sends=(), opts=None, age=None):
     """control_loop taktweise (5 s) laufen lassen; ticks = [(online, AMIS In, AMIS Out)].
-    Liefert (je Takt gesendete Werte, je Takt angezeigtes Limit). fail_sends = Nummern scheiternder Sendeversuche."""
+    Liefert (je Takt gesendete Werte, je Takt angezeigtes Limit). fail_sends = Nummern scheiternder Sendeversuche,
+    opts = Takt -> abweichende Einstellungen, age = Takt -> Alter der Meldungen (In, Out) in s."""
     clock, i, attempts = [1000.0], [0], [0]
     sent, shown = [[] for _ in ticks], []
     o = dict(main.DEFAULTS, dry_run=False, inverter_online_entity="binary_sensor.wr", inverter_min_w=100,
@@ -218,8 +219,13 @@ def run_loop(monkeypatch, ticks, fail_sends=()):
         if i[0] == len(ticks):
             raise StopIteration
 
-    monkeypatch.setattr(main, "load_config", lambda: o)
+    def get_w_ts(e):
+        ages = age(i[0]) if age else (0, 0)
+        return get_w(e), clock[0] - ages[0 if e == o["sensor_grid_in"] else 1]
+
+    monkeypatch.setattr(main, "load_config", lambda: dict(o, **(opts(i[0]) if opts else {})))
     monkeypatch.setattr(main, "get_w", get_w)
+    monkeypatch.setattr(main, "get_w_ts", get_w_ts)
     monkeypatch.setattr(main, "get_state", lambda e: "on" if ticks[i[0]][0] else "off")
     monkeypatch.setattr(main, "set_limit", set_limit)
     monkeypatch.setattr(main, "status", {})
@@ -250,3 +256,131 @@ def test_reconnect_minimum_is_retried_after_send_error(monkeypatch):
 def test_reconnect_minimum_with_missing_amis(monkeypatch):
     sent, _ = run_loop(monkeypatch, [(False, None, None)] + [(True, None, None)] * 3, fail_sends=(1,))
     assert sent == [[], [], [100], []]
+
+
+def test_emergency_brake_sends_even_at_minimum(monkeypatch):
+    # Limit rechnerisch am Minimum, der WR speist trotzdem 1400 W ein: in jedem Takt senden
+    sent, _ = run_loop(monkeypatch, [(True, 0, 0)] + [(True, 0, 1400)] * 3)
+    assert sent == [[100]] * 4
+    assert main.status["msg"].startswith("NOTBREMSE")
+
+
+def test_limit_is_repeated_without_restarting_ramp_delay(monkeypatch):
+    sent, _ = run_loop(monkeypatch, [(True, 100, 0)] * 26, opts=lambda n: {"limit_resend_s": 60})
+    assert [n for n, x in enumerate(sent) if x] == [0, 12, 24]      # alle 60 s
+    sent, _ = run_loop(monkeypatch, [(True, 100, 0)] * 26, opts=lambda n: {"limit_resend_s": 0})
+    assert [n for n, x in enumerate(sent) if x] == [0]
+    # Wiederholung in jedem Takt: die Rampe (10 s Verzögerung) läuft trotzdem weiter
+    sent, _ = run_loop(monkeypatch, [(True, 900, 0)] * 5, opts=lambda n: {"limit_resend_s": 5})
+    assert sent == [[100], [100], [300], [300], [500]]
+
+
+def test_switch_from_dry_run_to_live_sends_minimum(monkeypatch):
+    sent, shown = run_loop(monkeypatch, [(True, 300, 0)] * 8, opts=lambda n: {"dry_run": n < 6})
+    assert shown[5] == 300 and sent == [[]] * 6 + [[100], []]
+
+
+def test_changed_topic_sends_minimum(monkeypatch):
+    sent, _ = run_loop(monkeypatch, [(True, 300, 0)] * 8, opts=lambda n: {"mqtt_topic": "a" if n < 6 else "b"})
+    assert sent[6] == [100]
+
+
+def test_stale_amis_triggers_failsafe(monkeypatch):
+    sent, shown = run_loop(monkeypatch, [(True, 1000, 0)] * 6, age=lambda n: (0, 0) if n < 5 else (130, 500))
+    assert shown[4] > 100 and sent[5] == [100]
+    assert "nichts Neues" in main.status["msg"]
+
+
+def test_one_constant_amis_sensor_is_not_stale(monkeypatch):
+    # Out steht seit Stunden auf 0 W, In meldet laufend
+    _, shown = run_loop(monkeypatch, [(True, 1000, 0)] * 6, age=lambda n: (3, 60000))
+    assert shown[-1] > 100
+    _, shown = run_loop(monkeypatch, [(True, 1000, 0)] * 6, age=lambda n: (900, 900), opts=lambda n: {"amis_max_age_s": 0})
+    assert shown[-1] > 100
+
+
+def test_failsafe_is_sent_on_entry_and_repeated(monkeypatch):
+    sent, _ = run_loop(monkeypatch, [(True, 0, 0)] * 2 + [(True, None, None)] * 14)
+    assert [n for n, x in enumerate(sent) if x] == [0, 2, 14]
+
+
+def test_unexpected_error_keeps_loop_alive(monkeypatch, capsys):
+    real, n = main.decide, [0]
+
+    def decide(*a):
+        n[0] += 1
+        if n[0] == 4:
+            raise ValueError("kaputt")
+        return real(*a)
+    monkeypatch.setattr(main, "decide", decide)
+    sent, shown = run_loop(monkeypatch, [(True, 600, 0)] * 6)
+    assert sent[3] == [100] and shown[3] == 100          # Fail-safe
+    assert sent[5] == [300]                              # danach normal weiter
+    assert "kaputt" in capsys.readouterr().out
+
+
+def test_get_w_ts_reads_timestamp_and_rejects_nan(monkeypatch):
+    def state(**j):
+        return lambda *a, **k: types.SimpleNamespace(status_code=200, ok=True, raise_for_status=lambda: None, json=lambda: j)
+    monkeypatch.setattr(main.requests, "get", state(state="5.5", last_updated="1970-01-01T00:00:10+00:00",
+                                                    last_reported="1970-01-01T01:00:20+01:00"))
+    assert main.get_w_ts("sensor.x") == (5.5, 20.0) and main.get_w("sensor.x") == 5.5
+    for bad in ("nan", "inf", "unavailable"):
+        monkeypatch.setattr(main.requests, "get", state(state=bad, last_updated="1970-01-01T00:00:10+00:00"))
+        assert main.get_w("sensor.x") is None
+
+
+def test_stop_sends_minimum_and_blocks_later_sends(monkeypatch):
+    calls = collect(monkeypatch)
+    monkeypatch.setattr(main, "_stopping", main.threading.Event())
+    monkeypatch.setattr(main, "status", {"inverter_online": True})
+    o = dict(main.DEFAULTS, dry_run=False, mqtt_topic="t")
+    monkeypatch.setattr(main, "load_config", lambda: o)
+    main.set_limit(o, 900)
+    main.stop_limit()
+    main.set_limit(o, 1200)                              # Regelthread läuft noch: darf nichts mehr senden
+    assert [c["payload"] for c in calls] == ["900", "100"]
+    for cfg, st in ((dict(o, dry_run=True), True), (o, False)):
+        monkeypatch.setattr(main, "load_config", lambda cfg=cfg: cfg)
+        monkeypatch.setattr(main, "status", {"inverter_online": st})
+        main.stop_limit()
+    assert len(calls) == 2                               # Dry-Run oder WR offline: nichts senden
+
+
+def test_live_mode_needs_topic_and_default_is_not_dpl():
+    assert "power_limiter" not in main.DEFAULTS["limit_entity"]
+    main.validate(dict(main.DEFAULTS))                   # Dry-Run ohne Topic ist erlaubt
+    with pytest.raises(ValueError, match="MQTT-Topic"):
+        main.validate(dict(main.DEFAULTS, dry_run=False))
+    main.validate(dict(main.DEFAULTS, dry_run=False, limit_mode="entity"))
+    main.validate(dict(main.DEFAULTS, dry_run=False, mqtt_topic="solar/1/cmd/limit_nonpersistent_absolute"))
+
+
+def test_ww_history_is_saved_beyond_max_phases_and_after_tail(monkeypatch):
+    """ww_loop mit vollem Verlauf (100 Phasen): neue Phase und ihr Nachlauf müssen gespeichert werden."""
+    old = [{"start": n, "klass": "gemischt", "dur_min": 30} for n in range(100)]
+    clock, saves = [1e6], []
+    # Pumpe 10 min an, danach 60 s Nachlauf des Verdichters, dann aus
+    pump = lambda: clock[0] < 1e6 + 600
+    power = lambda: 1200.0 if clock[0] < 1e6 + 660 else 50.0
+    o = dict(main.DEFAULTS, ww_publish=False, ww_entities_power=["sensor.p"])
+
+    def sleep(s):
+        clock[0] += s
+        if clock[0] > 1e6 + 800:
+            raise StopIteration
+
+    monkeypatch.setattr(main, "load_config", lambda: o)
+    monkeypatch.setattr(main, "_load_ww_history", lambda: {"phases": old})
+    monkeypatch.setattr(main, "_save_ww_history", lambda obs: saves.append(obs.history()["phases"]))
+    monkeypatch.setattr(main, "get_w", lambda e: {"sensor.p": power(), o["ww_entity_temp"]: 45.0, o["ww_entity_soll"]: 47.0}.get(e))
+    monkeypatch.setattr(main, "_bin", lambda e: pump() if e == o["ww_entity_pump"] else True)
+    monkeypatch.setattr(main, "ww_status", {})
+    monkeypatch.setattr(main, "ww_obs", {"obs": None})
+    monkeypatch.setattr(main, "time", types.SimpleNamespace(time=lambda: clock[0], sleep=sleep))
+    with pytest.raises(StopIteration):
+        main.ww_loop()
+    assert len(saves) == 2 and all(len(p) == 100 for p in saves)
+    assert saves[0][-1]["start"] == 1000000 and saves[0][-1]["tail_s"] is None
+    assert saves[1][-1]["tail_s"] == 60 and "warn_lead_s" in saves[1][-1]
+    assert not any(k.startswith("_") for p in saves for k in p[-1])

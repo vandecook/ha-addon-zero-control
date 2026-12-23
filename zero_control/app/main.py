@@ -6,7 +6,9 @@ import re
 import signal
 import threading
 import time
+import types
 from collections import deque
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -64,8 +66,12 @@ DEFAULTS = {
     "ramp_up_delay_s": 10,
     "deadband_w": 10,           # Totband: kleinere Änderungen nicht senden (0 = aus)
     "limit_mode": "mqtt",
-    "mqtt_topic": "solar_main/powerlimiter/cmd/upper_power_limit",
-    "limit_entity": "number.dynamic_power_limiter_total_upper_power_limit",
+    # nicht-persistentes WR-Limit, z. B. <Präfix>/<Seriennummer>/cmd/limit_nonpersistent_absolute (nicht der DPL);
+    # leer = noch nicht eingerichtet, dann ist mit limit_mode mqtt nur Dry-Run möglich
+    "mqtt_topic": "",
+    "limit_entity": "number.hoymiles_1600_1_limit_nonpersistent_absolute",
+    "limit_resend_s": 60,       # gültiges Limit spätestens nach dieser Zeit erneut senden (0 = aus)
+    "amis_max_age_s": 120,      # melden AMIS In und Out so lange nichts Neues -> Fail-safe (0 = nicht prüfen)
     # optional: Limit nur senden, wenn diese Entität "on" ist (z. B. OpenDTU binary_sensor ..._reachable); leer = immer
     "inverter_online_entity": "",
     "sensor_grid_out": "sensor.amis_main_active_power_out",
@@ -112,7 +118,7 @@ DEFAULTS = {
 NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w": (0, 1000), "target_feed_in_w": (-1000, 5000),
               "inverter_min_w": (0, 5000), "inverter_max_w": (0, 5000),
               "ramp_up_w_per_step": (10, 1000), "ramp_up_delay_s": (0, 600),
-              "deadband_w": (0, 100),
+              "deadband_w": (0, 100), "limit_resend_s": (0, 3600), "amis_max_age_s": (0, 3600),
               "ww_interval_s": (1, 60), "hk_interval_s": (1, 60),
               "ww_reduce_pct": (0, 100), "ww_warn_lead_s": (10, 600), "ww_warn_max_s": (10, 1800),
               "ww_warn_rest_w": (0, 1000)}
@@ -144,7 +150,7 @@ def load_config() -> dict:
     try:
         with open(CONFIG_FILE, encoding="utf-8") as f:
             cfg.update({k: v for k, v in json.load(f).items() if k in DEFAULTS})
-    except (OSError, ValueError):
+    except (OSError, ValueError, AttributeError):
         pass
     return cfg
 
@@ -167,7 +173,7 @@ def validate(new: dict) -> dict:
             if v not in ("mqtt", "entity"):
                 raise ValueError("limit_mode: mqtt oder entity")
         elif k == "mqtt_topic":
-            if not isinstance(v, str) or not v.strip() or len(v) > 200:
+            if not isinstance(v, str) or len(v) > 200:
                 raise ValueError("mqtt_topic ungültig")
         elif k in OPT_ENTITY_KEYS:
             if not isinstance(v, str) or (v and not ENTITY_RE.match(v)):
@@ -184,6 +190,8 @@ def validate(new: dict) -> dict:
             if k == "sensor_inverter_ac" and not v:
                 raise ValueError("Mindestens ein WR-Sensor nötig")
         out[k] = v
+    if not out["dry_run"] and out["limit_mode"] == "mqtt" and not out["mqtt_topic"].strip():
+        raise ValueError("MQTT-Topic nötig, bevor der Live-Modus aktiv sein kann")
     if out["inverter_min_w"] > out["inverter_max_w"]:
         raise ValueError("WR-Minimum darf nicht über dem Maximum liegen")
     if out["safety_margin_w"] >= out["grid_limit_w"] and out["grid_limit_w"] > 0:
@@ -242,15 +250,28 @@ def save_config(cfg: dict) -> None:
 
 
 # ---------- Home Assistant ----------
-def get_w(entity_id: str):
-    """Sensorwert als float, None wenn unavailable/unknown."""
+def get_w_ts(entity_id: str):
+    """(Sensorwert, Zeitpunkt der letzten Meldung in s); Wert None wenn unavailable/unknown oder keine endliche Zahl."""
     try:
         r = requests.get(f"{API}/states/{entity_id}", headers=HEADERS, timeout=5)
         _note(r)
         r.raise_for_status()
-        return float(r.json()["state"])
+        j = r.json()
+        v = float(j["state"])
     except (requests.RequestException, ValueError, KeyError):
-        return None
+        return None, None
+    if not math.isfinite(v):
+        return None, None
+    try:
+        ts = datetime.fromisoformat(j.get("last_reported") or j["last_updated"]).timestamp()
+    except (ValueError, KeyError, TypeError):
+        ts = None
+    return v, ts
+
+
+def get_w(entity_id: str):
+    """Sensorwert als float, None wenn unavailable/unknown."""
+    return get_w_ts(entity_id)[0]
 
 
 def get_state(entity_id: str) -> str:
@@ -263,13 +284,40 @@ def get_state(entity_id: str) -> str:
         return "?"
 
 
-def set_limit(o: dict, watts: int) -> None:
+_send_lock = threading.Lock()
+_stopping = threading.Event()    # Add-on wird beendet: nur noch das Minimum aus stop_limit() senden
+
+
+def _post_limit(o: dict, watts: int, timeout: float = 5) -> None:
     if o["limit_mode"] == "mqtt":
-        requests.post(f"{API}/services/mqtt/publish", headers=HEADERS, timeout=5,
+        requests.post(f"{API}/services/mqtt/publish", headers=HEADERS, timeout=timeout,
                       json={"topic": o["mqtt_topic"], "payload": str(watts)}).raise_for_status()
     else:
-        requests.post(f"{API}/services/number/set_value", headers=HEADERS, timeout=5,
+        requests.post(f"{API}/services/number/set_value", headers=HEADERS, timeout=timeout,
                       json={"entity_id": o["limit_entity"], "value": watts}).raise_for_status()
+
+
+def set_limit(o: dict, watts: int) -> None:
+    with _send_lock:
+        if not _stopping.is_set():
+            _post_limit(o, watts)
+
+
+def stop_limit() -> None:
+    """Beim Beenden das Minimum senden: ohne Regelung darf kein hohes Limit am WR stehen bleiben."""
+    _stopping.set()
+    o = load_config()
+    if o["dry_run"] or status.get("inverter_online") is False:
+        return
+    got = _send_lock.acquire(timeout=3)      # laufendes Senden abwarten, damit das Minimum zuletzt ankommt
+    try:
+        _post_limit(o, int(o["inverter_min_w"]), timeout=3)
+        print(f"Add-on beendet: Minimum {int(o['inverter_min_w'])} W gesendet", flush=True)
+    except requests.RequestException as e:
+        print(f"Add-on beendet: Minimum nicht gesendet: {e}", flush=True)
+    finally:
+        if got:
+            _send_lock.release()
 
 
 def list_entities() -> list:
@@ -353,88 +401,149 @@ def inverter_online(o: dict):
     return str(get_state(e)).lower() in ONLINE_STATES
 
 
-def should_send(new: int, prev: float, online: bool, resync: bool) -> bool:
-    """Limit senden? Nur online; resync (Start oder WR wieder erreichbar) erzwingt das Senden auch ohne Änderung,
-    weil ein nicht-persistentes Limit beim Ausschalten des WR auf den persistenten Wert zurückfällt."""
-    return online and (new != int(prev) or resync)
+def should_send(new: int, prev: float, online: bool, resync: bool, force: bool = False) -> bool:
+    """Limit senden? Nur online; resync (Start, WR wieder erreichbar, Ziel des Sendens geändert) erzwingt das Senden
+    auch ohne Änderung, weil dann unbekannt ist, was am WR gilt. force: Notbremse, Fail-safe, Wiederholung."""
+    return online and (new != int(prev) or resync or force)
+
+
+def new_control_state():
+    """Zustand der Regelschleife zwischen zwei Takten."""
+    return types.SimpleNamespace(
+        prev=None,            # zuletzt gesendetes (offline: berechnetes) Limit
+        last_change=0.0,      # letzte Änderung des Limits, für die Anstiegsverzögerung
+        last_sent=0.0,        # letztes gelungenes Senden, auch Wiederholungen
+        warn={},              # siehe ww_announced
+        # Was am WR gilt, ist unbekannt -> zuerst das Minimum senden; bleibt gesetzt, bis das Senden gelungen ist
+        resync=True,
+        was_offline=False,
+        online=True,
+        failsafe=False,
+        target=None,          # wohin gesendet wird; Wechsel (z. B. Dry-Run -> Live) = resync
+        err_ts=0.0)
+
+
+def _resend_due(o: dict, st, now: float) -> bool:
+    return o["limit_resend_s"] > 0 and now - st.last_sent >= o["limit_resend_s"]
+
+
+def grid_stale_s(o: dict, now: float, *stamps):
+    """Alter der AMIS-Messung in s, wenn sie zu alt ist, sonst None.
+
+    Es zählt die jüngste Meldung von In und Out: eine der beiden steht oft stundenlang auf 0 W."""
+    known = [t for t in stamps if t is not None]
+    if not o["amis_max_age_s"] or not known:
+        return None
+    age = now - max(known)
+    return age if age > o["amis_max_age_s"] else None
+
+
+def failsafe(o: dict, st, online: bool, msg: str, inv=None, unc=None, grid_in=None, grid_out=None) -> None:
+    """Minimum setzen: beim Eintritt immer senden, danach regelmäßig wiederholen."""
+    now, minimum = time.time(), int(o["inverter_min_w"])
+    if not online:
+        msg += " (WR offline, nicht gesendet)"
+    prev = minimum if st.prev is None else st.prev
+    if should_send(minimum, prev, online, st.resync, not st.failsafe or _resend_due(o, st, now)):
+        try:
+            if not o["dry_run"]:
+                set_limit(o, minimum)
+            st.resync, st.was_offline, st.last_sent = False, False, now
+        except requests.RequestException as e:
+            st.resync = True     # Minimum im nächsten Takt erneut senden
+            msg += f" (Setzen fehlgeschlagen: {e})"
+    st.failsafe, st.prev, st.last_change = True, float(minimum), now
+    with lock:
+        status.update(ts=now, msg=msg, dry_run=o["dry_run"], limit_w=st.prev,
+                      inverter_online=online, inverter_online_checked=bool(o["inverter_online_entity"]))
+        record_hist(now, None, st.prev, inv, unc, None,
+                    HIST_FLAG_FAILSAFE | (0 if online else HIST_FLAG_OFFLINE), grid_in, grid_out)
+
+
+def control_step(o: dict, st) -> None:
+    """Ein Regeltakt."""
+    cfg = Config(o["grid_limit_w"], o["safety_margin_w"], o["target_feed_in_w"],
+                 o["inverter_min_w"], o["inverter_max_w"],
+                 o["ramp_up_w_per_step"], o["ramp_up_delay_s"], o["ww_reduce_pct"],
+                 o["deadband_w"])
+    if st.prev is None:
+        st.prev = float(cfg.inverter_min_w)  # konservativ starten
+    target = (o["dry_run"], o["limit_mode"], o["mqtt_topic"], o["limit_entity"])
+    if target != st.target:                  # im Dry-Run „gesendete“ Werte kennt der WR nicht
+        st.target, st.resync = target, True
+    (grid_out, ts_out), (grid_in, ts_in) = get_w_ts(o["sensor_grid_out"]), get_w_ts(o["sensor_grid_in"])
+    # WR nachts/offline "unavailable" = 0 W (kein Fail-safe)
+    inv = sum(get_w(e) or 0.0 for e in o["sensor_inverter_ac"])
+    unc = sum(get_w(e) or 0.0 for e in o["sensor_inverter_uncontrolled"])
+    online = st.online = inverter_online(o)
+    if not online:
+        st.resync = st.was_offline = True
+    stale = grid_stale_s(o, time.time(), ts_out, ts_in)
+    if grid_out is None or grid_in is None or stale is not None:
+        why = "Messwert AMIS fehlt" if stale is None else f"AMIS meldet seit {stale:.0f} s nichts Neues"
+        failsafe(o, st, online, f"{why} -> Fail-safe Minimum", inv, unc, grid_in, grid_out)
+        return
+    st.failsafe = False
+    observed = {e: get_w(e) for e in o["sensors_observed_loads"]}
+    observed.update({e: get_state(e) for e in o["sensors_observed_states"]})
+    drop = 0.0
+    if ww_announced(o, time.time(), st.warn):
+        if ww_obs["obs"] is not None:          # Auslösezeit für die Bewertung vor/nach WP-Stopp
+            ww_obs["obs"].mark_warn(time.time())
+        ps = [get_w(e) for e in o["ww_entities_power"]]
+        wp = sum(p for p in ps if p is not None)
+        drop = max(wp - o["ww_warn_rest_w"], 0.0)
+    now = time.time()
+    d = decide(Measurements(grid_out, grid_in, inv, unc, observed, drop), cfg, st.prev, now - st.last_change)
+    new, msg, brake = int(round(d.limit_w)), d.reason, d.reason.startswith("NOTBREMSE")
+    if not online:                # weiterrechnen und anzeigen, aber nicht senden
+        msg += f" – {new} W nicht gesendet (WR offline)"
+        if new != int(st.prev):
+            st.prev, st.last_change = float(new), now
+    elif st.resync:               # sofort Minimum, danach normal über die Rampe hoch
+        new = int(cfg.inverter_min_w)
+        msg = f"{'WR erreichbar' if st.was_offline else 'Abgleich'} – Minimum {new} W gesendet"
+    # Notbremse immer senden: steht das Limit rechnerisch schon tief, hat der WR es offenbar nicht übernommen
+    if should_send(new, st.prev, online, st.resync, brake or _resend_due(o, st, now)):
+        changed = new != int(st.prev) or st.resync
+        if changed or brake:      # reine Wiederholungen nicht loggen
+            print(f"{msg}: {int(st.prev)} -> {new} W | Netz {d.grid_w:+.0f} W (Bezug +), "
+                  f"Hauslast {d.house_load_w:.0f} W, beobachtet {observed}", flush=True)
+        try:
+            if not o["dry_run"]:
+                set_limit(o, new)
+            if changed:           # Wiederholungen dürfen die Anstiegsverzögerung nicht neu starten
+                st.last_change = now
+            st.prev, st.last_sent, st.resync, st.was_offline = float(new), now, False, False
+        except requests.RequestException as e:
+            msg = f"Setzen fehlgeschlagen: {e}"
+    with lock:
+        status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=st.prev,
+                      grid_out_w=grid_out, grid_in_w=grid_in, inverter_w=inv + unc,
+                      inverter_ac_w=inv, inverter_unc_w=unc,
+                      house_load_w=d.house_load_w, grid_w=d.grid_w,
+                      ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed,
+                      ww_announced_drop_w=drop, ww_cut_w=round(drop * cfg.ww_reduce_pct / 100),
+                      inverter_online=online, inverter_online_checked=bool(o["inverter_online_entity"]))
+        flags = ((HIST_FLAG_WARN if drop > 0 else 0) | (HIST_FLAG_BRAKE if brake else 0)
+                 | (0 if online else HIST_FLAG_OFFLINE))
+        record_hist(time.time(), d.grid_w, st.prev, inv, unc, d.house_load_w, flags, grid_in, grid_out)
 
 
 def control_loop() -> None:
-    # resync: was am WR wirklich gilt, ist unbekannt (Start, WR war offline) -> zuerst das Minimum senden,
-    # bleibt gesetzt, bis das Senden gelungen ist
-    prev, last_change, warn_state, resync = None, 0.0, {}, True
+    st = new_control_state()
     while True:
         o = load_config()
-        cfg = Config(o["grid_limit_w"], o["safety_margin_w"], o["target_feed_in_w"],
-                     o["inverter_min_w"], o["inverter_max_w"],
-                     o["ramp_up_w_per_step"], o["ramp_up_delay_s"], o["ww_reduce_pct"],
-                     o["deadband_w"])
-        if prev is None:
-            prev = float(cfg.inverter_min_w)  # konservativ starten
-        grid_out, grid_in = get_w(o["sensor_grid_out"]), get_w(o["sensor_grid_in"])
-        # WR nachts/offline "unavailable" = 0 W (kein Fail-safe)
-        inv = sum(get_w(e) or 0.0 for e in o["sensor_inverter_ac"])
-        unc = sum(get_w(e) or 0.0 for e in o["sensor_inverter_uncontrolled"])
-        online = inverter_online(o)
-        resync = resync or not online
-        if grid_out is None or grid_in is None:
-            msg = "Messwert AMIS fehlt -> Fail-safe Minimum" + ("" if online else " (WR offline, nicht gesendet)")
-            if should_send(int(cfg.inverter_min_w), prev, online, resync):
-                try:
-                    if not o["dry_run"]:
-                        set_limit(o, int(cfg.inverter_min_w))
-                    resync = False
-                except requests.RequestException as e:
-                    resync = True     # Minimum im nächsten Takt erneut senden
-                    msg += f" (Setzen fehlgeschlagen: {e})"
-            prev, last_change = float(cfg.inverter_min_w), time.time()
-            with lock:
-                status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=prev)
-                status.update(inverter_online=online, inverter_online_checked=bool(o["inverter_online_entity"]))
-                record_hist(time.time(), None, prev, inv, unc, None,
-                            HIST_FLAG_FAILSAFE | (0 if online else HIST_FLAG_OFFLINE), grid_in, grid_out)
-            time.sleep(o["interval_s"])
-            continue
-        observed = {e: get_w(e) for e in o["sensors_observed_loads"]}
-        observed.update({e: get_state(e) for e in o["sensors_observed_states"]})
-        drop = 0.0
-        if ww_announced(o, time.time(), warn_state):
-            if ww_obs["obs"] is not None:          # Auslösezeit für die Bewertung vor/nach WP-Stopp
-                ww_obs["obs"].mark_warn(time.time())
-            ps = [get_w(e) for e in o["ww_entities_power"]]
-            wp = sum(p for p in ps if p is not None)
-            drop = max(wp - o["ww_warn_rest_w"], 0.0)
-        d = decide(Measurements(grid_out, grid_in, inv, unc, observed, drop), cfg, prev,
-                   time.time() - last_change)
-        new = int(round(d.limit_w))
-        msg = d.reason
-        if not online:                # weiterrechnen und anzeigen, aber nicht senden
-            msg += f" – {new} W nicht gesendet (WR offline)"
-            if new != int(prev):
-                prev, last_change = float(new), time.time()
-        elif resync:                  # sofort Minimum, danach normal über die Rampe hoch
-            new = int(cfg.inverter_min_w)
-            msg = f"WR erreichbar – Minimum {new} W gesendet"
-        if should_send(new, prev, online, resync):
-            print(f"{msg if resync else d.reason}: {int(prev)} -> {new} W | Netz {d.grid_w:+.0f} W (Bezug +), "
-                  f"Hauslast {d.house_load_w:.0f} W, beobachtet {observed}", flush=True)
+        try:
+            control_step(o, st)
+        except Exception as e:  # die Regelung darf nie stillschweigend enden
+            if time.time() - st.err_ts > 300:      # Log nicht bei jedem Takt wiederholen
+                st.err_ts = time.time()
+                print(f"Regelung Fehler: {e!r}", flush=True)
             try:
-                if not o["dry_run"]:
-                    set_limit(o, new)
-                prev, last_change, resync = float(new), time.time(), False
-            except requests.RequestException as e:
-                msg = f"Setzen fehlgeschlagen: {e}"
-        with lock:
-            status.update(ts=time.time(), msg=msg, dry_run=o["dry_run"], limit_w=prev,
-                          grid_out_w=grid_out, grid_in_w=grid_in, inverter_w=inv + unc,
-                          inverter_ac_w=inv, inverter_unc_w=unc,
-                          house_load_w=d.house_load_w, grid_w=d.grid_w,
-                          ceiling_w=min(cfg.target_feed_in_w, cfg.grid_limit_w - cfg.safety_margin_w), observed=observed,
-                          ww_announced_drop_w=drop, ww_cut_w=round(drop * cfg.ww_reduce_pct / 100),
-                          inverter_online=online, inverter_online_checked=bool(o["inverter_online_entity"]))
-            flags = ((HIST_FLAG_WARN if drop > 0 else 0) | (HIST_FLAG_BRAKE if d.reason.startswith("NOTBREMSE") else 0)
-                     | (0 if online else HIST_FLAG_OFFLINE))
-            record_hist(time.time(), d.grid_w, prev, inv, unc, d.house_load_w, flags, grid_in, grid_out)
+                failsafe(o, st, st.online, f"Fehler in der Regelung ({e!r}) -> Fail-safe Minimum")
+            except Exception as e2:
+                print(f"Fail-safe Fehler: {e2!r}", flush=True)
         time.sleep(o["interval_s"])
 
 
@@ -544,8 +653,16 @@ def ww_phase(raw_path: str):
     return (200, p) if p else (404, {"error": "Phase nicht gefunden"})
 
 
+def _phase_key(obs: WWObserver):
+    """Kennung der letzten Phase: (Start, Nachlauf bewertet). Nicht die Anzahl, die ist auf max_phases begrenzt."""
+    if not obs.phases:
+        return None, False
+    p = obs.phases[-1]
+    return p.get("start"), "warn_lead_s" in p
+
+
 def ww_loop() -> None:
-    obs, n_phases, published = None, 0, {}
+    obs, saved, published = None, (None, False), {}
     while True:
         o = load_config()
         try:
@@ -555,7 +672,7 @@ def ww_loop() -> None:
                 time.sleep(5)
                 continue
             if obs is None:
-                obs = WWObserver(ObsConfig(), _load_ww_history()); n_phases = len(obs.phases)
+                obs = WWObserver(ObsConfig(), _load_ww_history()); saved = _phase_key(obs)
                 ww_obs["obs"] = obs
             now = time.time()
             ps = [get_w(e) for e in o["ww_entities_power"]]
@@ -568,11 +685,13 @@ def ww_loop() -> None:
                 ww_status.clear(); ww_status.update(snap, enabled=True, msg="ok")
             if o["ww_publish"]:
                 publish_ww(o, snap, published)
-            if len(obs.phases) != n_phases:             # Phase abgeschlossen
-                n_phases = len(obs.phases)
+            key = _phase_key(obs)
+            if key[0] != saved[0]:                      # Phase abgeschlossen
                 p = obs.phases[-1]
                 print(f"WW-Phase: {p['dur_min']} min, {p['t_start']}->{p['t_end']} °C, Rate {p['rate_k_h']} K/h, "
                       f"Leistung {p['p_mean_w']} W, {p['klass']}, Fehler Pumpe-aus {p['pred_err_s']}", flush=True)
+            if key != saved:                            # auch, sobald Nachlauf und Absenkung bewertet sind
+                saved = key
                 _save_ww_history(obs)
         except Exception as e:  # Beobachtung darf die Regelung nie beeinflussen
             print(f"WW-Beobachtung Fehler: {e!r}", flush=True)
@@ -829,6 +948,7 @@ def main() -> None:
         print("WARNUNG: SUPERVISOR_TOKEN nicht gefunden -> alle HA-API-Aufrufe scheitern mit 401. "
               "Add-on neu bauen/starten bzw. run.sh mit '#!/usr/bin/with-contenv sh' starten.", flush=True)
     def _stop(signum, frame):
+        stop_limit()              # zuerst: der Supervisor wartet nur kurz
         ww_offline()
         hk_offline()
         raise SystemExit(0)
