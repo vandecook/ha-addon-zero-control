@@ -1,0 +1,21 @@
+# Changelog
+
+## 0.9.0 (in Entwicklung)
+
+### Behoben
+
+- Notbremse und Fail-safe senden das Limit auch dann, wenn es rechnerisch schon am Minimum steht.
+- Wechsel von Dry-Run auf Live (oder auf ein anderes Topic bzw. eine andere Limit-Entität) gleicht das WR-Limit ab.
+- Eingefrorene AMIS-Messwerte lösen den Fail-safe aus.
+- Ein unerwarteter Fehler beendet die Regelschleife nicht mehr, sondern führt zum Fail-safe.
+- Warmwasser: Der Verlauf wird auch nach 100 Phasen weiter gespeichert, samt Nachlauf und Bewertung der Absenkung.
+
+### Neu
+
+- Einstellungen „Limit wiederholen“ (Standard 60 s) und „AMIS-Messwert höchstens alt“ (Standard 120 s).
+- Beim Beenden des Add-ons wird das minimale WR-Limit gesendet.
+
+### Geändert
+
+- Vorgabe für Neuinstallationen: Limit-Entität ist das nicht-persistente WR-Limit statt des DPL; das MQTT-Topic ist
+  leer und muss vor dem Live-Modus eingetragen werden. Gespeicherte Einstellungen bleiben unverändert.

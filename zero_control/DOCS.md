@@ -22,6 +22,29 @@ hoch, weil `limit_nonpersistent_absolute` beim Abschalten auf den persistenten W
 Dasselbe gilt beim Start des Add-ons. Leer = immer senden.
 Die Kachel **WR erreichbar** im Live-Status zeigt „ja“ (grün), „nein“ (rot) oder „nicht geprüft“.
 
+## Wohin das Limit geschrieben wird
+
+Unter **Betrieb → MQTT-Topic** gehört das **nicht-persistente WR-Limit** hinein, bei OpenDTU
+`<Präfix>/<Seriennummer>/cmd/limit_nonpersistent_absolute` (nicht der Dynamic Power Limiter). Das Feld ist
+bei einer Neuinstallation leer; der Live-Modus über MQTT lässt sich erst mit eingetragenem Topic speichern.
+Andere Automationen sollten dieses Limit nicht ebenfalls setzen.
+
+## Absicherung der Regelung
+
+- **Abgleich:** Beim Start, beim Wechsel von Dry-Run auf Live und bei geändertem Topic oder Limit-Entität
+  sendet das Add-on zuerst das minimale WR-Limit und regelt dann über die Rampe hoch.
+- **Limit wiederholen** (Standard 60 s, 0 = aus): Das gültige Limit wird spätestens nach dieser Zeit erneut
+  gesendet, auch ohne Änderung. So wirkt ein verlorener Funkbefehl nicht dauerhaft.
+- **Notbremse:** Solange die Einspeisung über der harten Grenze liegt, wird in jedem Regeltakt gesendet.
+- **AMIS-Messwert höchstens alt** (Standard 120 s, 0 = nicht prüfen): Melden AMIS In und Out so lange beide
+  nichts Neues, gilt die Messung als ausgefallen (Fail-safe). Es zählt der jüngere der beiden Werte, weil
+  einer oft stundenlang auf 0 W steht.
+- **Fail-safe:** Bei fehlenden oder veralteten AMIS-Werten und bei einem unerwarteten Fehler in der Regelung
+  sendet das Add-on das minimale WR-Limit und wiederholt es wie oben.
+- **Beenden:** Beim Stoppen, Neustart oder Update des Add-ons wird das minimale WR-Limit gesendet. Wer das
+  Add-on dauerhaft stoppt, muss das Limit danach selbst wieder anheben. Bei einem Absturz oder Stromausfall
+  des HA-Rechners geht das nicht, dann bleibt das letzte Limit stehen.
+
 ## Ziel-Einspeisung
 
 Unter **Netz-Limit & Regelung**: 0 = Nulleinspeisung, positiv = so viel Einspeisung, negativ =

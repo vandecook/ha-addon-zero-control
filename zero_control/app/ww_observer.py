@@ -425,7 +425,9 @@ class WWObserver:
         return {"n": len(d), "median_min": round(median(d), 1), "min_min": d[0], "max_min": d[-1]}
 
     def history(self):
-        return {"phases": self.phases[-self.cfg.max_phases:]}
+        """Zum Speichern; interne Felder (_…) gehören nicht dazu."""
+        return {"phases": [{k: v for k, v in p.items() if not k.startswith("_")}
+                           for p in self.phases[-self.cfg.max_phases:]]}
 
     def snapshot(self, ts):
         T, soll = self.T, self.soll
