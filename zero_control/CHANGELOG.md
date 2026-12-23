@@ -17,6 +17,7 @@
 - Einstellungen „Limit wiederholen“ (Standard 60 s) und „AMIS-Messwert höchstens alt“ (Standard 120 s).
 - Live-Status zeigt AMIS In und AMIS Out als eigene Kacheln; Out wird rot, wenn es über der Grenze liegt.
 - Die Weboberfläche zeigt neben dem Titel die laufende Version.
+- Verfügbarkeitsleiste der Speicher: „… % der Zeit erreichbar“ statt „… % verfügbar“, mit Erklärung in der Legende.
 - Beim Beenden des Add-ons wird das minimale WR-Limit gesendet.
 
 ### Geändert

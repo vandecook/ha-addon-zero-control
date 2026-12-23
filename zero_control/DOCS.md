@@ -116,7 +116,8 @@ weiter, und die Legende zeigt „weg seit …“. Nicht verfügbar heißt:
   Batterien als Subspeicher angelegt sind (der Gesamt-SOC zählt dann nur den Rest und springt).
 
 Unter dem Diagramm zeigt je Subspeicher eine **Verfügbarkeitsleiste** auf derselben Zeitachse die
-Ausfälle (grau schraffiert) und den verfügbaren Anteil im gewählten Zeitraum. Die
+Ausfälle (grau schraffiert). „70 % der Zeit erreichbar“ heißt: In 70 % des gewählten Zeitraums kam
+ein gültiger Messwert; mit dem Ladestand hat die Zahl nichts zu tun. Die
 letzten gültigen Werte überstehen einen Neustart, der Verlauf selbst nicht. Die Erfassung ist nur
 lesend und läuft getrennt von der Regelung.
 
