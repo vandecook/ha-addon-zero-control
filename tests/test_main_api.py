@@ -392,3 +392,10 @@ def test_version_comes_from_config_yaml_and_is_in_the_image():
         assert f'version: "{main.VERSION}"' in f.read() and main.VERSION
     with open(os.path.join(root, "Dockerfile"), encoding="utf-8") as f:
         assert "COPY config.yaml /app/config.yaml" in f.read()
+
+
+def test_status_has_amis_values_and_limit(monkeypatch):
+    run_loop(monkeypatch, [(True, 870, 850)] * 2)
+    assert (main.status["grid_in_w"], main.status["grid_out_w"], main.status["grid_limit_w"]) == (870, 850, 800)
+    run_loop(monkeypatch, [(True, 870, 850), (True, None, 850)])           # Ausfall: keine alten Werte zeigen
+    assert main.status["grid_in_w"] is None and main.status["grid_w"] is None and main.status["house_load_w"] is None

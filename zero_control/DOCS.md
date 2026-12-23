@@ -77,6 +77,9 @@ ausgenommen.
 
 ## Vorzeichen der Netzleistung
 
+Die Kacheln **AMIS In** und **AMIS Out** zeigen die beiden Messwerte des Zählers, wie er sie meldet (beide positiv).
+Out wird rot, sobald es über der Netzgrenze liegt. Fehlt ein Messwert, steht dort „–“.
+
 Live-Status, Diagramm, `api/history` (Spalte `grid_w`) und Log zeigen das Netz-Saldo AMIS In − Out:
 **Bezug positiv, Einspeisung negativ**. Nur die Einstellung *Ziel-Einspeisung* zählt, wie ihr Name sagt,
 Einspeisung positiv.
