@@ -132,8 +132,9 @@ def decide(t_now: float, hour_float: float, rate_k_per_h: float, profile: Demand
 @dataclass
 class BoostConfig:
     p_comp_w: float = 1300         # elektrische Verdichterleistung (E10-Messung: 1.0-1.5 kW, wird gelernt)
-    stop_k: float = 1.9            # Pumpe aus bei Soll + 1.9 K (Messdaten)
-    start_k: float = 2.1           # Pumpe an bei Soll - 2.1 K (Messdaten)
+    # Schaltschwellen bei 2 K Hysterese; WWObserver.set_hysteresis passt sie an die WP an
+    stop_k: float = 1.9            # Pumpe aus bei Soll + Hysterese - 0.1 K (Messdaten)
+    start_k: float = 2.1           # Pumpe an bei Soll - Hysterese - 0.1 K (Messdaten)
     tail_mixed_s: float = 60       # Verdichter läuft nach Pumpe-aus noch ~60 s (WW auf laufendem Heizlauf)
     tail_wwonly_s: float = 0       # reiner WW-Lauf: Verdichter stoppt mit dem Pumpensignal
     wwonly_max_lag_s: float = 30   # Pumpe startet <=30 s nach Verdichter -> reiner WW-Lauf

@@ -354,3 +354,83 @@ def test_late_soll_drop_keeps_phase_class():
     run(o, 1860, 2200, 47.8, 0, False, False, 40, soll=44.0)
     p = o.phases[0]
     assert p["soll"] == 47.0 and p["overrun_s"] is None
+
+
+# ---------------------------------------------------------------- Hysterese der WP
+def test_thresholds_follow_hysteresis_and_bad_values_are_ignored():
+    o = WWObserver()
+    o.set_hysteresis(3.0)
+    run(o, 0, 300, 45.0, 0, False, False, 40)
+    s = o.snapshot(300)
+    assert (s["start_threshold"], s["stop_threshold"]) == (40.9, 46.9)
+    for bad in (None, 0.0, 99.0):
+        o.set_hysteresis(bad)
+    assert o.hyst_k == 3.0
+    assert WWObserver(history=o.history()).hyst_k == 3.0            # überlebt einen Neustart
+
+
+def test_overrun_and_estimate_use_3k_threshold():
+    o = WWObserver()
+    o.set_hysteresis(3.0)
+    run(o, 0, 600, 41.0, 0, False, False, 40)
+    end = 600 + 300 + 5.9 / 20 * 3600 + 55                          # 46,9 erreicht, dann 55 s Überlauf
+    mid = end - 45                                                  # 46,9 gerade erreicht: weit über 45,9, läuft noch
+    T = run(o, 600, mid, 41.0, 20, True, True, 1400, dead_s=300)
+    assert o.snapshot(mid)["est_running"] is True
+    T = run(o, mid, end, T, 20, True, True, 1400)
+    run(o, end, end + 100, T, 0, False, False, 40)
+    p = o.phases[0]
+    assert 45 <= p["overrun_s"] <= 75 and p["hyst_k"] == 3.0
+
+
+def test_hysteresis_change_during_phase_is_not_learned():
+    o = WWObserver()
+    run(o, 0, 600, 42.0, 0, False, False, 40)
+    T = run(o, 600, 2100, 42.0, 12, True, True, 1300, dead_s=300)   # über 45,9
+    assert o.phase["reach"] is not None
+    o.set_hysteresis(3.0)
+    assert o.phase["reach"] is None
+    T = run(o, 2100, 2500, T, 12, True, True, 1300)
+    run(o, 2500, 2600, T, 0, False, False, 40)
+    p = o.phases[0]
+    assert p["overrun_s"] is None and p["hyst_fix"] is True
+
+
+def _old_phase(t_end, curve=True):
+    p = {"start": 0, "end": 1000, "dur_min": 16.7, "soll": 44.0, "t_start": 41.0, "t_end": t_end, "dead_min": 8.0,
+         "rate_k_h": 18.0, "klass": "WW-only", "tail_s": 0, "pred_err_s": {"60": -66}, "overrun_s": 240}
+    if curve:
+        p["curve"] = {"soll": 44.0, "stop_t": 45.9, "reach": 760, "end": 1000,
+                      "T": [[0, 41.0], [760, 45.9], [930, 46.8], [960, 47.0], [1000, 47.1]], "P": [], "pred": []}
+    return p
+
+
+def test_old_phases_with_larger_hysteresis_are_restated_once():
+    o = WWObserver(history={"phases": [_old_phase(47.1), _old_phase(47.1, curve=False), _old_phase(46.1)]})
+    a, b, c = o.phases
+    assert a["overrun_s"] == 55 and a["curve"]["stop_t"] == 46.9 and a["curve"]["reach"] == 945
+    assert b["overrun_s"] is None and a["hyst_fix"] and b["hyst_fix"]
+    assert c["overrun_s"] == 240 and "hyst_fix" not in c            # normale 2-K-Phase bleibt
+    assert o._warn_bias_samples() == [-66]                          # nur die 2-K-Phase
+    assert WWObserver(history=o.history()).phases == o.phases
+
+
+def test_warn_counts_only_if_active_until_stop():
+    def phase(marks):
+        o = WWObserver()
+        run(o, 0, 600, 42.0, 0, False, False, 40)
+        run(o, 600, 2100, 42.0, 10, True, True, 1300, dead_s=300)
+        for t in marks:
+            o.mark_warn(t)
+        run(o, 2100, 2200, 46.0, 0, False, False, 40)
+        return o.learned(), o.snapshot(2200)["last_phases"][0]
+
+    L, p = phase(range(1700, 1821, 3))                              # nach 120 s abgelaufen, Stopp bei 2100
+    assert (L["warn_before_n"], L["warn_expired_n"]) == (0, 1) and p["warn_held"] is False
+    L, p = phase(range(2000, 2100, 3))
+    assert (L["warn_before_n"], L["warn_expired_n"]) == (1, 0) and p["warn_held"] is True
+
+
+def test_old_warn_rating_is_derived_from_max_duration():
+    o = WWObserver(history={"phases": [dict(_old_phase(46.1), warn_lead_s=v) for v in (100, 300)]})
+    assert (o.learned()["warn_before_n"], o.learned()["warn_expired_n"]) == (1, 1)
