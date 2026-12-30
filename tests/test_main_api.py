@@ -135,6 +135,39 @@ def test_ww_announced_lead_extended_by_learned_bias(monkeypatch):
     monkeypatch.setitem(main.ww_status, "learned", {"warn_bias_s": 30})
     assert main.ww_announced(o, 1001.0, {})
 
+
+def _announce(monkeypatch, st, t, run, rem, comp, o=dict(main.DEFAULTS, ww_warn_max_s=120)):
+    for k, v in dict(ts=float(t), est_running=run, est_remaining_min=rem, comp_on=comp).items():
+        monkeypatch.setitem(main.ww_status, k, v)
+    return main.ww_announced(o, float(t), st)
+
+
+def test_ww_announced_holds_until_compressor_stops(monkeypatch):
+    st = {}
+    assert _announce(monkeypatch, st, 0, True, 0.8, True)
+    assert _announce(monkeypatch, st, 50, False, 0.0, True)             # Prognose abgelaufen, WP läuft noch
+    assert _announce(monkeypatch, st, 70, False, 0.0, True)
+    assert not _announce(monkeypatch, st, 75, False, 0.0, False)        # WP aus
+    assert not _announce(monkeypatch, st, 80, False, 0.0, True)         # neuer Heizlauf löst nichts aus
+
+
+def test_ww_announced_hold_is_limited_and_needs_a_trigger(monkeypatch):
+    assert not _announce(monkeypatch, {}, 0, False, 0.0, True)          # nie angekündigt
+    st = {}
+    assert _announce(monkeypatch, st, 0, True, 0.8, True)
+    assert _announce(monkeypatch, st, 110, False, 0.0, True)
+    assert not _announce(monkeypatch, st, 130, False, 0.0, True)        # Absenkung längstens
+    assert not _announce(monkeypatch, st, 500, False, 0.0, True)        # und kein erneutes Auslösen
+    assert not _announce(monkeypatch, st, 900, True, 20.0, True)        # nächste Phase
+    assert _announce(monkeypatch, st, 2000, True, 0.8, True)
+
+
+def test_ww_announced_is_withdrawn_when_remaining_grows(monkeypatch):
+    st = {}
+    assert _announce(monkeypatch, st, 0, True, 0.8, True)
+    assert not _announce(monkeypatch, st, 10, True, 3.0, True)
+
+
 def test_ww_announced_gives_up_after_max_duration(monkeypatch):
     o = dict(main.DEFAULTS, ww_warn_max_s=120)
     st = {}

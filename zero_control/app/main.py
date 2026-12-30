@@ -391,16 +391,22 @@ def ww_announced(o: dict, now: float, state: dict) -> bool:
 
     Der Vorlauf wächst um die gelernte Verspätung der Prognose (learned.warn_bias_s des Schätzers).
 
+    Läuft die Prognose ab, während der Verdichter noch läuft, bleibt eine begonnene Ankündigung bestehen.
+    Zurückgenommen wird sie, wenn der Verdichter aus ist oder der Schätzer wieder mehr Restzeit meldet.
+
     Nur frische Schätzungen zählen; nach ww_warn_max_s ohne Abschaltung wird die Ankündigung
-    ignoriert, bis der Schätzer sie zurücknimmt (state merkt sich den Beginn)."""
+    ignoriert, bis sie zurückgenommen ist (state merkt sich den Beginn)."""
     if not (o["ww_warn_enabled"] and o["ww_enabled"]):
         state["since"] = None
         return False
     with lock:
         ts, run, rem = ww_status.get("ts"), ww_status.get("est_running"), ww_status.get("est_remaining_min")
+        comp = ww_status.get("comp_on")
         bias = (ww_status.get("learned") or {}).get("warn_bias_s") or 0
     fresh = ts is not None and now - ts <= 3 * o["ww_interval_s"] + 10
-    active = bool(fresh and run and rem is not None and rem * 60 <= o["ww_warn_lead_s"] + bias)
+    due = run and rem is not None and rem * 60 <= o["ww_warn_lead_s"] + bias
+    hold = not run and comp and state.get("since") is not None      # Prognose abgelaufen, WP läuft noch
+    active = bool(fresh and (due or hold))
     if not active:
         state["since"] = None
         return False

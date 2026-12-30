@@ -170,8 +170,9 @@ sofort ab, ohne auf den nächsten Lastsprung zu warten:
 - neues Limit = normales Ziel − *Senkung um Anteil* × (aktuelle WP-Leistung E10 − *Restleistung*)
 - Standard 75 %: das Limit sinkt um drei Viertel der WP-Leistung; 100 % = Nulleinspeisung schon
   vor dem Stopp, 0 % = keine Senkung (nur Anheben gesperrt).
-- Bis die WP aus ist, wird nicht angehoben; spätestens nach *Absenkung längstens* (120 s) gilt wieder
-  die normale Regelung.
+- Bis die WP aus ist, wird nicht angehoben, auch wenn die Prognose vorher abläuft; spätestens nach
+  *Absenkung längstens* (120 s ab Auslöser) gilt wieder die normale Regelung.
+- Meldet der Schätzer wieder mehr Restzeit als den Vorlauf, wird die Absenkung zurückgenommen.
 - Wirkt nur bei aktiver Warmwasser-Beobachtung und frischer Schätzung.
 - Gelernte Verspätung: Kommt Pumpe-aus systematisch früher als 1 min vorher prognostiziert
   (Spalte *Fehler 1 min vorher* negativ), verlängert sich die Restzeit um den Median dieser
