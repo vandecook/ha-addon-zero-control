@@ -2,7 +2,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "zero_control", "app"))
-from controller import Config, Measurements, decide, house_load  # noqa: E402
+from controller import Config, Measurements, decide, house_load, limit_in_force  # noqa: E402
 
 CFG = Config(target_feed_in_w=750, ramp_up_w_per_step=100, ramp_up_delay_s=30)  # altes Verhalten
 ZERO = Config(ramp_up_delay_s=0)
@@ -123,6 +123,38 @@ def test_limit_never_allows_out_above_hard_limit():
         new = decide(m, c, rnd.uniform(100, 1600), 99).limit_w
         if new > c.inverter_min_w:  # Worst Case: der WR springt sofort auf das Limit, Out steigt um die volle Mehrleistung
             assert out + (new - inv) <= c.grid_limit_w - c.safety_margin_w + c.deadband_w + 1e-6
+
+
+def test_cap_uses_limit_in_force_when_inverter_reading_is_stale():
+    # 29.12.2026 11:47:24: WR-Messung noch 1472 W, bei Out 705 W wirkten aber schon 1318 W
+    m = dict(grid_out_w=705, grid_in_w=880, inverter_ac_w=1472)
+    c = Config(ramp_up_delay_s=0, ramp_up_w_per_step=1000)
+    assert decide(Measurements(**m), c, 1318, 99).limit_w == 1517
+    assert decide(Measurements(**m, limit_in_force_w=1318), c, 1318, 99).limit_w == 1363
+    # WR liefert weniger als das Limit (Wolke): die WR-Messung bleibt maßgeblich
+    m["inverter_ac_w"] = 1000
+    assert decide(Measurements(**m, limit_in_force_w=1318), c, 900, 99).limit_w == 1045
+
+
+def test_limit_in_force_never_loosens_the_cap():
+    import random
+    rnd = random.Random(2)
+    for _ in range(5000):
+        a = (rnd.uniform(0, 1300), rnd.uniform(0, 1500), rnd.uniform(0, 1600), rnd.uniform(0, 400))
+        prev, c = rnd.uniform(100, 1600), Config(ramp_up_delay_s=0, deadband_w=0)
+        assert (decide(Measurements(*a, limit_in_force_w=rnd.uniform(100, 1600)), c, prev, 99).limit_w
+                <= decide(Measurements(*a), c, prev, 99).limit_w)
+
+
+def test_limit_in_force_takes_smallest_possible_limit():
+    sent = [(0, 1500), (10, 900), (13, 1200), (16, 1400)]
+    assert limit_in_force([], 20) is None
+    assert limit_in_force(sent, 1) is None          # noch nichts wirksam
+    assert limit_in_force(sent, 10) == 1500         # 900 W eben erst gesendet
+    assert limit_in_force(sent, 11.5) == 900
+    assert limit_in_force(sent, 17) == 900          # 1200 W wirkt vielleicht noch nicht
+    assert limit_in_force(sent, 18) == 1200         # 900 W ist sicher abgelöst
+    assert limit_in_force(sent, 100) == 1400
 
 
 def test_negative_target_keeps_grid_import():

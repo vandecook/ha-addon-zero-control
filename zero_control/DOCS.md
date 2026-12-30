@@ -54,6 +54,9 @@ der WR auf einer Phase ein, während andere Phasen beziehen, steigt Out, obwohl 
 
 - Das WR-Limit wird laufend auf *gemessene WR-Leistung + (Grenze − Sicherheitsbereich − AMIS Out)* begrenzt.
   Out bleibt damit auch dann darunter, wenn der WR erst später bis zum Limit hochfährt (Wolken, Speicher).
+- Die WR-Messung ist einige Sekunden älter als AMIS Out. Nach einer Absenkung wäre sie noch zu hoch und das Limit stiege
+  zu weit. Deshalb zählt höchstens das kleinste Limit, das bei der Out-Messung gewirkt haben kann (gesendet etwa
+  1,5 bis 5 s davor). Im Dry-Run und nach einem WR-Ausfall ist es unbekannt, dann zählt nur die WR-Messung.
 - Liegt Out über der Grenze, greift die Notbremse.
 - Folge: Der WR deckt große Lasten auf anderen Phasen nur noch so weit, wie Out es zulässt; der Rest wird bezogen.
 - Schaltet eine große Last auf der Einspeisephase des WR ab, kann Out weiterhin für einige Sekunden über die Grenze

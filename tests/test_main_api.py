@@ -313,6 +313,23 @@ def test_switch_from_dry_run_to_live_sends_minimum(monkeypatch):
     assert shown[5] == 300 and sent == [[]] * 6 + [[100], []]
 
 
+def test_limit_in_force_reaches_the_cap_only_for_sent_limits(monkeypatch):
+    seen, real = [], main.decide
+    monkeypatch.setattr(main, "decide", lambda m, *a: seen.append(m.limit_in_force_w) or real(m, *a))
+    up = [(True, 900, 0)] * 6
+    run_loop(monkeypatch, up)                               # sendet 100, -, 300, -, 500, -
+    assert seen == [None, 100, 100, 300, 300, 500]
+    seen.clear()
+    run_loop(monkeypatch, up, age=lambda n: (5, 600))       # In 5 s alt, Out steht: jüngste Meldung zählt
+    assert seen == [None, None, 100, 100, 300, 300]
+    seen.clear()
+    run_loop(monkeypatch, up, opts=lambda n: {"dry_run": True})
+    assert seen == [None] * 6                               # Dry-Run: der WR kennt diese Werte nicht
+    seen.clear()
+    run_loop(monkeypatch, up[:3] + [(False, 900, 0)] + up[:2])
+    assert seen == [None, 100, 100, None, None, 100]        # nach WR-Ausfall neu beginnen
+
+
 def test_changed_topic_sends_minimum(monkeypatch):
     sent, _ = run_loop(monkeypatch, [(True, 300, 0)] * 8, opts=lambda n: {"mqtt_topic": "a" if n < 6 else "b"})
     assert sent[6] == [100]
