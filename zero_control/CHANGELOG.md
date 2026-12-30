@@ -14,6 +14,8 @@
 - Warmwasser: Die Schaltschwellen des Schätzers folgen der Hysterese der WP (Entität einstellbar, LWZ: P32) statt fest
   2 K. Phasen, die mit falscher Schwelle bewertet wurden, werden beim Start berichtigt.
 - Warmwasser: Die Absenkung zählt nur noch als Treffer, wenn sie beim WP-Stopp noch aktiv war.
+- Warmwasser: Läuft die WP länger als prognostiziert, bleibt die Absenkung bis zum WP-Stopp bestehen (höchstens
+  „Absenkung längstens“), statt mit der Prognose zu enden.
 
 ### Neu
 
