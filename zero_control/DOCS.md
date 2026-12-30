@@ -127,12 +127,24 @@ lesend und läuft getrennt von der Regelung.
 ## Warmwasser: Hysterese der WP
 
 Der Schätzer rechnet mit den Schaltschwellen *Start = Soll − Hysterese − 0,1 K* und
-*Stopp = Soll + Hysterese − 0,1 K* (gemessen bei 2 und 3 K). Die Hysterese liest er laufend aus der
-Entität **Wärmepumpe → Warmwasser-Beobachtung → WW-Hysterese** (LWZ: P32); geschrieben wird nichts.
+*Stopp = Soll + Hysterese − 0,1 K* (gemessen bei 2 und 3 K). Woher die Hysterese kommt, legt
+**Wärmepumpe → Warmwasser-Beobachtung → Quelle der WW-Hysterese** fest; geschrieben wird nichts:
 
-- Leer, nicht lesbar oder außerhalb 0,5…10 K: Der letzte Wert gilt weiter, auch nach einem Neustart. Anfangs 2 K.
+- **manueller Wert**: fester Wert in K (0,5…10). Es wird keine Entität gelesen; wird die Hysterese an der WP
+  verstellt, muss der Wert hier nachgezogen werden.
+- **HA-Entität** (Vorgabe): laufend aus der gewählten Entität, bei der LWZ P32. Ist sie nicht lesbar oder meldet sie
+  einen Wert außerhalb 0,5…10 K, gilt der letzte gültige Wert weiter, auch nach einem Neustart und auch, wenn er
+  zuvor manuell gesetzt war. Gab es noch keinen, gelten 2 K.
+
+Die Kachel **Hysterese** in der Warmwasser-Anzeige zeigt den geltenden Wert und seine Quelle, bei einer Störung der
+Entität in Rot den Grund. Einstellungen aus früheren Versionen lesen weiter ihre Entität; war das Feld leer, wird
+beim Start auf „manueller Wert“ mit der zuletzt gültigen Hysterese umgestellt.
+
 - Ändert sich der Wert während einer Phase, wird sofort neu gerechnet; Überlauf und Prognosefehler dieser
   Phase werden nicht gelernt.
+- Gespeicherte Phasen behalten bei einer Änderung ihre Bewertung, wenn ihre Endtemperatur zur damaligen Hysterese
+  passt (die WP wurde verstellt). Passt sie nur zur neuen (der alte Wert war falsch), wird der Überlauf aus der
+  Kurve neu bestimmt, und der Prognosefehler zählt nicht mehr für *Vorwarnung früher um*.
 - Ältere Phasen, die über 2,5 K über Soll endeten, wurden noch mit der festen 2-K-Schwelle bewertet. Beim
   Start wird ihr Überlauf aus der Kurve neu bestimmt (ohne Kurve verworfen), ihr Prognosefehler zählt
   nicht mehr für *Vorwarnung früher um*.

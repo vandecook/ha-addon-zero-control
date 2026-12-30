@@ -13,14 +13,17 @@
 - Eingefrorene AMIS-Messwerte lösen den Fail-safe aus.
 - Ein unerwarteter Fehler beendet die Regelschleife nicht mehr, sondern führt zum Fail-safe.
 - Warmwasser: Der Verlauf wird auch nach 100 Phasen weiter gespeichert, samt Nachlauf und Bewertung der Absenkung.
-- Warmwasser: Die Schaltschwellen des Schätzers folgen der Hysterese der WP (Entität einstellbar, LWZ: P32) statt fest
-  2 K. Phasen, die mit falscher Schwelle bewertet wurden, werden beim Start berichtigt.
+- Warmwasser: Die Schaltschwellen des Schätzers folgen der Hysterese der WP statt fest 2 K. Phasen, die mit falscher Schwelle
+  bewertet wurden, werden beim Start und nach einer Korrektur der Hysterese berichtigt.
 - Warmwasser: Die Absenkung zählt nur noch als Treffer, wenn sie beim WP-Stopp noch aktiv war.
 - Warmwasser: Läuft die WP länger als prognostiziert, bleibt die Absenkung bis zum WP-Stopp bestehen (höchstens
   „Absenkung längstens“), statt mit der Prognose zu enden.
 
 ### Neu
 
+- Warmwasser: Die Hysterese der WP ist wählbar als manueller Wert oder aus einer HA-Entität (z. B. LWZ P32). Die
+  Warmwasser-Anzeige zeigt den geltenden Wert, seine Quelle und Störungen der Entität. Gespeicherte Einstellungen
+  verhalten sich wie bisher.
 - Einstellungen „Limit wiederholen“ (Standard 60 s) und „AMIS-Messwert höchstens alt“ (Standard 120 s).
 - Live-Status zeigt AMIS In und AMIS Out als eigene Kacheln; Out wird rot, wenn es über der Grenze liegt.
 - Die Weboberfläche zeigt neben dem Titel die laufende Version.
