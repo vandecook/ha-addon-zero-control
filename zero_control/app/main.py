@@ -107,6 +107,8 @@ DEFAULTS = {
     "ww_entity_temp": "sensor.erdgeschoss_technikraum_lwz303_warmwasser_isttemperatur",
     "ww_entity_soll": "sensor.erdgeschoss_technikraum_lwz303_warmwasser_sollwert_aktuell",
     "ww_entity_pump": "binary_sensor.erdgeschoss_technikraum_lwz303_warmwasserpumpe",
+    # Hysterese der WW-Bereitung (LWZ: P32); leer oder nicht lesbar = letzter Wert, anfangs 2 K
+    "ww_entity_hyst": "number.erdgeschoss_technikraum_lwz303_p32_warmwasser_hysterese",
     "ww_entity_comp": "binary_sensor.erdgeschoss_technikraum_lwz303_verdichter",
     "ww_publish": True,
     "ww_entities_power": ["sensor.e10_lwz303_active_power_in_l1", "sensor.e10_lwz303_active_power_in_l2",
@@ -142,7 +144,7 @@ NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w
 ENTITY_KEYS = ["sensor_grid_out", "sensor_grid_in", "limit_entity", "ww_entity_temp", "ww_entity_soll",
                "ww_entity_pump", "ww_entity_comp"]
 HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_defrost", "hk_entity_last_run"]   # optional, leer erlaubt
-OPT_ENTITY_KEYS = HK_ENTITY_KEYS + ["ww_entity_heat", "ww_entity_el", "inverter_online_entity"]
+OPT_ENTITY_KEYS = HK_ENTITY_KEYS + ["ww_entity_hyst", "ww_entity_heat", "ww_entity_el", "inverter_online_entity"]
 LIST_KEYS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states",
              "ww_entities_power"]
 MAX_TOWERS, MAX_UNITS = 8, 16
@@ -693,6 +695,9 @@ def ww_loop() -> None:
                 obs = WWObserver(ObsConfig(), _load_ww_history()); saved = _phase_key(obs)
                 ww_obs["obs"] = obs
             now = time.time()
+            obs.cfg.warn_gap_s = 2 * o["interval_s"] + o["ww_interval_s"]
+            obs.cfg.warn_max_s = o["ww_warn_max_s"]
+            obs.set_hysteresis(_num_opt(o["ww_entity_hyst"]))
             ps = [get_w(e) for e in o["ww_entities_power"]]
             power = sum(p for p in ps if p is not None) if any(p is not None for p in ps) else None
             obs.update(now, get_w(o["ww_entity_temp"]), get_w(o["ww_entity_soll"]),

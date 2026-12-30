@@ -121,6 +121,19 @@ ein gültiger Messwert; mit dem Ladestand hat die Zahl nichts zu tun. Die
 letzten gültigen Werte überstehen einen Neustart, der Verlauf selbst nicht. Die Erfassung ist nur
 lesend und läuft getrennt von der Regelung.
 
+## Warmwasser: Hysterese der WP
+
+Der Schätzer rechnet mit den Schaltschwellen *Start = Soll − Hysterese − 0,1 K* und
+*Stopp = Soll + Hysterese − 0,1 K* (gemessen bei 2 und 3 K). Die Hysterese liest er laufend aus der
+Entität **Wärmepumpe → Warmwasser-Beobachtung → WW-Hysterese** (LWZ: P32); geschrieben wird nichts.
+
+- Leer, nicht lesbar oder außerhalb 0,5…10 K: Der letzte Wert gilt weiter, auch nach einem Neustart. Anfangs 2 K.
+- Ändert sich der Wert während einer Phase, wird sofort neu gerechnet; Überlauf und Prognosefehler dieser
+  Phase werden nicht gelernt.
+- Ältere Phasen, die über 2,5 K über Soll endeten, wurden noch mit der festen 2-K-Schwelle bewertet. Beim
+  Start wird ihr Überlauf aus der Kurve neu bestimmt (ohne Kurve verworfen), ihr Prognosefehler zählt
+  nicht mehr für *Vorwarnung früher um*.
+
 ## Warmwasser: Energie je Phase (optional)
 
 Unter **Wärmepumpe → Warmwasser-Beobachtung → Energie je Phase** lassen sich zwei
@@ -166,8 +179,9 @@ sofort ab, ohne auf den nächsten Lastsprung zu warten:
   als *Vorwarnung früher um*; die Vorwarnung-Marke im Diagramm nutzt den wirksamen Vorlauf.
 - Bewertung: Je Phase wird gespeichert, wann die Absenkung ausgelöst wurde und wann die
   WP-Leistung tatsächlich abfiel (Verdichter-Stopp). Spalte *Absenkung*: „x s vorher“ (grün),
-  „x s danach“ oder „keine“ (rot); Kachel *Absenkung vor WP-Stopp* zählt die Treffer der letzten
-  30 Phasen. Im Diagramm vergangener Phasen zeigt die Vorwarnung-Marke den tatsächlichen Auslöser.
+  „x s vorher, zu früh beendet“ (orange: beim Stopp schon abgelaufen oder zurückgenommen), „x s danach“
+  oder „keine“ (rot). Die Kachel *Absenkung aktiv bis WP-Stopp* zählt über die letzten 30 Phasen nur
+  Absenkungen, die beim Stopp noch aktiv waren; ältere Phasen gelten bis *Absenkung längstens* als aktiv. Im Diagramm vergangener Phasen zeigt die Vorwarnung-Marke den tatsächlichen Auslöser.
 
 Simulation über 91 Tage (Sept.–Dez. 2026): Die Vorwarnung muss mindestens etwa 15 s vor dem Stopp
 kommen (WR-Totzeit ~10 s); 50–100 % Senkung wirken praktisch gleich.

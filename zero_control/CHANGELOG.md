@@ -11,6 +11,9 @@
 - Eingefrorene AMIS-Messwerte lösen den Fail-safe aus.
 - Ein unerwarteter Fehler beendet die Regelschleife nicht mehr, sondern führt zum Fail-safe.
 - Warmwasser: Der Verlauf wird auch nach 100 Phasen weiter gespeichert, samt Nachlauf und Bewertung der Absenkung.
+- Warmwasser: Die Schaltschwellen des Schätzers folgen der Hysterese der WP (Entität einstellbar, LWZ: P32) statt fest
+  2 K. Phasen, die mit falscher Schwelle bewertet wurden, werden beim Start berichtigt.
+- Warmwasser: Die Absenkung zählt nur noch als Treffer, wenn sie beim WP-Stopp noch aktiv war.
 
 ### Neu
 

@@ -21,6 +21,14 @@ class ObsConfig:
     max_phases: int = 100
     soll_settle_s: float = 120      # bis dahin gilt ein Sollwert-Wechsel als der Sollwert der Phase (auch nach unten)
     curve_step_s: float = 30        # Abstand der Kurvenpunkte, die je Phase im Verlauf gespeichert werden
+    # Hysterese der WP (LWZ: P32). Messung Dez. 2026 bei 2 und 3 K: Stopp-Schwelle Soll + H - 0.1, Start Soll - H - 0.1
+    hyst_default_k: float = 2.0     # gilt, solange kein Wert gelesen wurde
+    hyst_offset_k: float = 0.1
+    hyst_min_k: float = 0.5         # Werte außerhalb gelten als Lesefehler
+    hyst_max_k: float = 10
+    # Bewertung der Absenkung: war sie beim WP-Stopp noch aktiv?
+    warn_gap_s: float = 15          # so alt darf die letzte Absenk-Meldung der Regelung beim Stopp sein
+    warn_max_s: float = 120         # längste Absenkung, nur für Phasen ohne gemessenes Absenk-Ende
     max_est_run_min: float = 150    # Schätzer meldet spätestens dann 'läuft nicht' (Messdaten: max. ~90 min)
     # Überlauf: Pumpe läuft nach Erreichen von Soll + stop_k noch weiter (Messung Dez. 2026: ~45-110 s).
     overrun_default_s: float = 40   # gilt, bis >= 3 Phasen gemessen sind
@@ -64,11 +72,53 @@ class WWObserver:
         self.latched_off = False           # Schätzer hat für diese Phase bereits 'Ende' gemeldet
         self.counters = {"heat": None, "el": None}   # Name -> (ts, kWh), letzter gültiger Stand
         self.pending_c = None              # Zählerstände bei Pumpe-aus, für den Nachlauf
+        self.hyst_k = None
+        self.set_hysteresis(self.cfg.hyst_default_k)
         if history:
+            self.set_hysteresis(history.get("hyst_k"))
             self.phases = history.get("phases", [])[-self.cfg.max_phases:]
+            for p in self.phases:
+                self._restate_hysteresis(p)
             for p in self.phases:
                 if p.get("dead_min") is not None and p.get("rate_k_h") is not None:
                     self.est.add_phase(p["dead_min"], p["rate_k_h"], p.get("soll"))
+
+    # --------------------------------------------------------------- Hysterese
+    def set_hysteresis(self, k):
+        """Hysterese der WP übernehmen; None oder unplausibel = letzter Wert bleibt."""
+        if k is None or not self.cfg.hyst_min_k <= k <= self.cfg.hyst_max_k or k == self.hyst_k:
+            return
+        self.hyst_k = k
+        self.bcfg.stop_k = round(k - self.cfg.hyst_offset_k, 2)      # gilt auch für self.est (gleiches Objekt)
+        self.bcfg.start_k = round(k + self.cfg.hyst_offset_k, 2)
+        if self.phase is not None:            # Wechsel mitten in der Phase: neu rechnen, Überlauf nicht lernen
+            self.phase["reach"] = None
+            self.phase["no_overrun"] = self.phase["hyst_changed"] = True
+            self.latched_off = False
+
+    def _restate_hysteresis(self, p):
+        """Alte Phase ohne hyst_k berichtigen, die nach der festen 2-K-Schwelle bewertet wurde, obwohl die WP
+        mit größerer Hysterese lief (erkennbar an der Endtemperatur): Überlauf aus der Kurve neu bestimmen."""
+        if "hyst_k" in p or p.get("soll") is None or p.get("t_end") is None:
+            return
+        d = p["t_end"] - p["soll"]
+        if not self.cfg.hyst_default_k + 0.5 <= d <= self.cfg.hyst_max_k:
+            return
+        p["hyst_k"], p["hyst_fix"] = float(round(d)), True
+        p["overrun_s"] = None
+        c = p.get("curve") or {}
+        if c.get("soll") != p["soll"] or c.get("end") is None:
+            return
+        thr = p["soll"] + p["hyst_k"] - self.cfg.hyst_offset_k
+        reach, prev = None, None
+        for t, v in c.get("T", []):
+            if v >= thr - 1e-3:               # Kurve ist auf 30 s ausgedünnt -> dazwischen interpolieren
+                reach = t if prev is None else prev[0] + (t - prev[0]) * (thr - prev[1]) / (v - prev[1])
+                break
+            prev = (t, v)
+        c["stop_t"], c["reach"] = round(thr, 1), round(reach) if reach is not None else None
+        if reach is not None:
+            p["overrun_s"] = round(max(c["end"] - reach, 0))
 
     # ------------------------------------------------------------------ Eingabe
     def update(self, ts, T, soll, pump, comp_bin, power_w, heat_kwh=None, el_kwh=None):
@@ -99,17 +149,28 @@ class WWObserver:
 
         Gilt für die laufende Phase oder, im Nachlauf, für die beendete Phase, die auf den Verdichter-Stopp wartet."""
         tgt = self.phase if self.phase is not None else self.pending
-        if tgt is not None and tgt.get("warn_ts") is None:
+        if tgt is None:
+            return
+        if tgt.get("warn_ts") is None:
             tgt["warn_ts"] = round(ts)
+        tgt["warn_last_ts"] = round(ts)       # wird je Regeltakt nachgezogen, solange die Absenkung gilt
 
-    @staticmethod
-    def _rate_warn(rec, stop_ts):
+    def _rate_warn(self, rec, stop_ts):
         """Bewertung der Absenkung: s zwischen Auslöser und Leistungsabfall der WP (>0 = vorher, <0 = danach).
 
         None = keine Absenkung ausgelöst."""
         rec["comp_stop_ts"] = round(stop_ts)
         w = rec.get("warn_ts")
         rec["warn_lead_s"] = round(stop_ts - w) if w is not None else None
+        if w is not None:
+            rec["warn_held"] = stop_ts - rec.get("warn_last_ts", w) <= self.cfg.warn_gap_s
+
+    def _held(self, p):
+        """True, wenn die Absenkung beim WP-Stopp noch aktiv war; None = keine Absenkung oder nicht bewertet."""
+        v = p.get("warn_lead_s")
+        if v is None:
+            return None
+        return p["warn_held"] if "warn_held" in p else v <= self.cfg.warn_max_s
 
     def _update_comp(self, ts, comp_bin, power_w):
         if power_w is not None:
@@ -205,8 +266,9 @@ class WWObserver:
         return min(max(v, 0.0), self.cfg.overrun_max_s)
 
     def _warn_bias_samples(self):
-        return [p["pred_err_s"]["60"] for p in self.phases[-self.cfg.warn_bias_window:]
-                if (p.get("pred_err_s") or {}).get("60") is not None]
+        # hyst_fix: Prognose lief mit falscher Schwelle, der Fehler sagt nichts über die heutige Prognose
+        ps = [p for p in self.phases if not p.get("hyst_fix")][-self.cfg.warn_bias_window:]
+        return [p["pred_err_s"]["60"] for p in ps if (p.get("pred_err_s") or {}).get("60") is not None]
 
     def warn_bias_s(self):
         """Zusätzlicher Vorlauf der Vorwarnung (s): typische Verspätung der Prognose 1 min vor Pumpe-aus.
@@ -222,7 +284,7 @@ class WWObserver:
         if self.soll != ph["soll"]:
             self._change_soll(ts)
         if (ph["reach"] is None and self.T is not None and ph["soll"] is not None
-                and self.T >= ph["soll"] + self.bcfg.stop_k - 1e-6):
+                and self.T >= ph["soll"] + self.bcfg.stop_k - 1e-3):
             ph["reach"] = ts                  # Abschaltschwelle erstmals erreicht
         if self.T is not None and (not ph["T"] or ts - ph["T"][-1][0] >= 10):
             ph["T"].append((ts, self.T))
@@ -248,7 +310,8 @@ class WWObserver:
         ph["reach"] = None
         self.latched_off = False              # ein 'Ende' aus dem alten Sollwert zurücknehmen
         # Liegt T durch eine Absenkung schon über der neuen Schwelle, ist der Überlauf nicht messbar
-        ph["no_overrun"] = (lowered and self.T is not None and self.T >= self.soll + self.bcfg.stop_k - 1e-6
+        ph["no_overrun"] = bool(ph.get("hyst_changed")) or (
+                            lowered and self.T is not None and self.T >= self.soll + self.bcfg.stop_k - 1e-3
                             and ts - ph["start"] > self.cfg.soll_settle_s)
 
     def _predict(self, ts):
@@ -298,7 +361,11 @@ class WWObserver:
                "p_mean_w": round(ph["p_sum"] / ph["p_n"]) if ph["p_n"] else None,
                "tail_s": None, "pred_err_s": errs,
                "overrun_s": round(overrun) if overrun is not None and overrun <= 600 else None,
-               "warn_ts": ph.get("warn_ts"), "curve": curve}
+               "warn_ts": ph.get("warn_ts"), "hyst_k": self.hyst_k, "curve": curve}
+        if ph.get("warn_last_ts") is not None:
+            rec["warn_last_ts"] = ph["warn_last_ts"]
+        if ph.get("hyst_changed"):
+            rec["hyst_fix"] = True
         c1 = self._read_counters(ts)
         self._book_energy(rec, ph.get("c0"), c1)
         if dead is not None and rate is not None:
@@ -345,8 +412,15 @@ class WWObserver:
         """Abgeschlossene Phase mit Kurve, gesucht über ihren Start (s)."""
         for p in reversed(self.phases):
             if p.get("start") == start:
-                return {k: v for k, v in p.items() if not k.startswith("_")}
+                return self._public(p)
         return None
+
+    def _public(self, p, skip=()):
+        """Phase für die Oberfläche, samt Urteil, ob die Absenkung bis zum WP-Stopp hielt."""
+        d = {k: v for k, v in p.items() if not k.startswith("_") and k not in skip}
+        if p.get("warn_lead_s") is not None:
+            d["warn_held"] = self._held(p)
+        return d
 
     # ---------------------------------------------------------------- Ausgabe
     def learned(self):
@@ -365,10 +439,14 @@ class WWObserver:
                 "phases": len(self.phases), **self._energy_stats(), **self._warn_stats()}
 
     def _warn_stats(self):
-        """Absenkung vor/nach dem Leistungsabfall der WP über die letzten bewerteten Phasen."""
+        """Absenkung vor/nach dem Leistungsabfall der WP über die letzten bewerteten Phasen.
+
+        before = vorher ausgelöst und beim Stopp noch aktiv, expired = vorher ausgelöst, aber schon abgelaufen."""
         ev = [p for p in self.phases[-30:] if "warn_lead_s" in p]
         leads = [p["warn_lead_s"] for p in ev if p["warn_lead_s"] is not None]
-        return {"warn_eval_n": len(ev), "warn_before_n": sum(v > 0 for v in leads),
+        ok = [p for p in ev if p["warn_lead_s"] is not None and p["warn_lead_s"] > 0]
+        held = sum(bool(self._held(p)) for p in ok)
+        return {"warn_eval_n": len(ev), "warn_before_n": held, "warn_expired_n": len(ok) - held,
                 "warn_after_n": sum(v <= 0 for v in leads), "warn_none_n": len(ev) - len(leads),
                 "warn_lead_median_s": round(median(leads)) if leads else None}
 
@@ -426,13 +504,14 @@ class WWObserver:
 
     def history(self):
         """Zum Speichern; interne Felder (_…) gehören nicht dazu."""
-        return {"phases": [{k: v for k, v in p.items() if not k.startswith("_")}
+        return {"hyst_k": self.hyst_k,
+                "phases": [{k: v for k, v in p.items() if not k.startswith("_")}
                            for p in self.phases[-self.cfg.max_phases:]]}
 
     def snapshot(self, ts):
         T, soll = self.T, self.soll
         slope = _slope_k_per_h(self.samples, ts)
-        s = {"ts": ts, "T": T, "soll": soll, "power_w": self.power, "comp_on": self.comp,
+        s = {"ts": ts, "T": T, "soll": soll, "hyst_k": self.hyst_k, "power_w": self.power, "comp_on": self.comp,
              "pump_on": self.phase is not None, "slope_k_h": round(slope, 1) if slope is not None else None,
              "state": "WW-Bereitung" if self.phase else ("Verdichter (ohne WW)" if self.comp else "Bereitschaft"),
              "learned": self.learned(), "accuracy": self.accuracy()}
@@ -467,6 +546,6 @@ class WWObserver:
         s["est_running"], s["est_remaining_min"] = run, (round(rem, 1) if rem is not None else None)
         s["est_reason"] = self.est_reason
         s["durations"] = self._duration_stats()
-        s["last_phases"] = [dict({k: v for k, v in p.items() if k != "curve"}, has_curve="curve" in p)
+        s["last_phases"] = [dict(self._public(p, skip=("curve",)), has_curve="curve" in p)
                             for p in self.phases[-10:][::-1]]
         return s

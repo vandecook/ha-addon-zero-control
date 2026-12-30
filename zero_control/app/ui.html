@@ -188,6 +188,7 @@
       <select id="ww_publish"><option value="true">ja (Gerät „ZeroExporterPlus“ per MQTT)</option><option value="false">nein</option></select></label>
     <label>Speichertemperatur<input id="ww_entity_temp" list="ents"></label>
     <label>Soll-Temperatur aktuell<input id="ww_entity_soll" list="ents"></label>
+    <label>WW-Hysterese (z. B. LWZ P32, optional)<input id="ww_entity_hyst" list="ents" placeholder="leer = letzter Wert, anfangs 2 K"></label>
     <label>WW-Pumpe (binary)<input id="ww_entity_pump" list="ents"></label>
     <label>Verdichter (binary)<input id="ww_entity_comp" list="ents"></label>
   </div>
@@ -224,7 +225,7 @@
 // Relative Pfade, damit es hinter dem Ingress-Präfix funktioniert.
 const LISTS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states", "ww_entities_power"];
 const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","deadband_w","limit_resend_s","amis_max_age_s","ww_interval_s", "hk_interval_s","ww_reduce_pct","ww_warn_lead_s","ww_warn_max_s","ww_warn_rest_w"];
-const TEXTS = ["mqtt_topic","limit_entity","inverter_online_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_defrost","hk_entity_last_run","ww_entity_heat","ww_entity_el"];
+const TEXTS = ["mqtt_topic","limit_entity","inverter_online_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_hyst","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_defrost","hk_entity_last_run","ww_entity_heat","ww_entity_el"];
 let lists = {}, names = {}, towers = [];
 
 const $ = id => document.getElementById(id);
@@ -365,7 +366,7 @@ async function refreshWW() {
       ["Wärme je Phase", L.heat_kwh == null ? "–" : L.heat_kwh.toFixed(2) + " kWh (n=" + L.heat_n + ")"],
       ["COP Warmwasser", L.cop == null ? "–" : L.cop.toFixed(2) + " (n=" + L.cop_n + ")"],
       ["Vorwarnung früher um", L.warn_bias_n == null ? "–" : (L.warn_bias_n < 3 ? "0 s (wenig Daten)" : L.warn_bias_s + " s (n=" + L.warn_bias_n + ")")],
-      ["Absenkung vor WP-Stopp", !L.warn_eval_n ? "–" : L.warn_before_n + " von " + L.warn_eval_n + (L.warn_lead_median_s == null ? "" : " (Median " + L.warn_lead_median_s + " s)")],
+      ["Absenkung aktiv bis WP-Stopp", !L.warn_eval_n ? "–" : L.warn_before_n + " von " + L.warn_eval_n + (L.warn_expired_n ? ", " + L.warn_expired_n + " zu früh beendet" : "") + (L.warn_lead_median_s == null ? "" : " (Median " + L.warn_lead_median_s + " s)")],
       ["Typische Dauer", w.durations ? n0(w.durations.median_min) + " min (" + n0(w.durations.min_min) + "–" + n0(w.durations.max_min) + ")" : "–"],
       ["Treffer 1 min vorher", acc("60")], ["Treffer 5 min vorher", acc("300")], ["Treffer 10 min vorher", acc("600")]]
       .map(([k, v]) => `<div>${k}<b style="font-size:15px">${v}</b></div>`).join("");
@@ -386,6 +387,7 @@ function warnTxt(p) {
   if (!("warn_lead_s" in p)) return "–";                     // nicht bewertet (ältere Phase / Nachlauf offen)
   const v = p.warn_lead_s;
   if (v == null) return `<span style="color:#e53935">keine</span>`;
+  if (v > 0 && p.warn_held === false) return `<span style="color:#fb8c00">${v} s vorher, zu früh beendet</span>`;
   return v > 0 ? `<span style="color:#43a047">${v} s vorher</span>` : `<span style="color:#e53935">${-v} s danach</span>`;
 }
 

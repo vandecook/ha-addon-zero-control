@@ -84,7 +84,7 @@ def test_publish_errors_are_throttled(monkeypatch, capsys):
 
 
 def test_energy_counter_entities_are_optional():
-    cfg = dict(main.DEFAULTS, ww_entity_heat="", ww_entity_el="")
+    cfg = dict(main.DEFAULTS, ww_entity_heat="", ww_entity_el="", ww_entity_hyst="")
     out = main.validate(cfg)
     assert out["ww_entity_heat"] == "" and out["ww_entity_el"] == ""
     try:
