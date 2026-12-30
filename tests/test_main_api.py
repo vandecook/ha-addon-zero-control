@@ -1,3 +1,4 @@
+import json
 import os
 import sys
 import types
@@ -84,7 +85,7 @@ def test_publish_errors_are_throttled(monkeypatch, capsys):
 
 
 def test_energy_counter_entities_are_optional():
-    cfg = dict(main.DEFAULTS, ww_entity_heat="", ww_entity_el="", ww_entity_hyst="")
+    cfg = dict(main.DEFAULTS, ww_entity_heat="", ww_entity_el="")
     out = main.validate(cfg)
     assert out["ww_entity_heat"] == "" and out["ww_entity_el"] == ""
     try:
@@ -449,3 +450,87 @@ def test_status_has_amis_values_and_limit(monkeypatch):
     assert (main.status["grid_in_w"], main.status["grid_out_w"], main.status["grid_limit_w"]) == (870, 850, 800)
     run_loop(monkeypatch, [(True, 870, 850), (True, None, 850)])           # Ausfall: keine alten Werte zeigen
     assert main.status["grid_in_w"] is None and main.status["grid_w"] is None and main.status["house_load_w"] is None
+
+
+# ---------------------------------------------------------------- Quelle der WW-Hysterese
+def test_hysteresis_source_validated():
+    ok = main.validate(dict(main.DEFAULTS, ww_hyst_mode="manual", ww_hyst_k=2.5, ww_entity_hyst=""))
+    assert (ok["ww_hyst_mode"], ok["ww_hyst_k"]) == ("manual", 2.5)
+    assert main.validate(dict(main.DEFAULTS, ww_hyst_mode="entity", ww_entity_hyst="number.p32"))
+    for bad in ({"ww_hyst_mode": "auto"}, {"ww_hyst_mode": "entity", "ww_entity_hyst": ""},
+                {"ww_hyst_mode": "entity", "ww_entity_hyst": "P32"}, {"ww_hyst_mode": "manual", "ww_hyst_k": 0.4},
+                {"ww_hyst_mode": "manual", "ww_hyst_k": 11}, {"ww_hyst_mode": "manual", "ww_hyst_k": "3"}):
+        with pytest.raises(ValueError):
+            main.validate(dict(main.DEFAULTS, **bad))
+
+
+def test_hysteresis_from_entity_reports_problems(monkeypatch):
+    o = dict(main.DEFAULTS, ww_hyst_mode="entity", ww_entity_hyst="number.p32")
+    for value, k, problem in ((3.0, 3.0, None), (None, None, "nicht lesbar"), (99.0, None, "99 K")):
+        monkeypatch.setattr(main, "get_w", lambda e, v=value: v)
+        got = main.ww_hysteresis(o)
+        assert got[0] == k and (problem in got[1] if problem else got[1] is None)
+
+
+def _ww_ticks(monkeypatch, tmp_path, ticks):
+    """ww_loop mit einem (Einstellungen, Wert der Hysterese-Entität) je Takt; liefert (Status je Takt, gelesene Entitäten)."""
+    monkeypatch.setattr(main, "WW_FILE", str(tmp_path / "ww.json"))
+    monkeypatch.setattr(main, "ww_status", {})
+    monkeypatch.setattr(main, "ww_obs", {"obs": None})
+    i, out, reads, clock = [0], [], [], [1000.0]
+
+    def get_w(e):
+        reads.append(e)
+        return ticks[i[0]][1] if e == "number.p32" else 44.0
+
+    def sleep(_):
+        out.append(dict(main.ww_status))
+        i[0] += 1
+        clock[0] += 5
+        if i[0] == len(ticks):
+            raise SystemExit
+    monkeypatch.setattr(main, "load_config", lambda: dict(main.DEFAULTS, ww_publish=False, ww_entity_hyst="number.p32",
+                                                          **ticks[i[0]][0]))
+    monkeypatch.setattr(main, "get_w", get_w)
+    monkeypatch.setattr(main, "get_state", lambda e: "off")
+    monkeypatch.setattr(main, "time", types.SimpleNamespace(time=lambda: clock[0], sleep=sleep))
+    with pytest.raises(SystemExit):
+        main.ww_loop()
+    return out, reads
+
+
+def test_manual_hysteresis_never_reads_the_entity(monkeypatch, tmp_path):
+    st, reads = _ww_ticks(monkeypatch, tmp_path, [({"ww_hyst_mode": "manual", "ww_hyst_k": 2.5}, 9.0)] * 2)
+    assert "number.p32" not in reads
+    assert (st[1]["hyst_k"], st[1]["hyst_mode"], st[1]["hyst_problem"]) == (2.5, "manual", None)
+    assert st[1]["stop_threshold"] == 46.4
+
+
+def test_entity_hysteresis_keeps_last_value_even_after_restart(monkeypatch, tmp_path):
+    e = {"ww_hyst_mode": "entity"}
+    st, _ = _ww_ticks(monkeypatch, tmp_path, [(e, None), (e, 3.0), (e, None), (e, 99.0)])
+    assert [s["hyst_k"] for s in st] == [2.0, 3.0, 3.0, 3.0]
+    assert [bool(s["hyst_problem"]) for s in st] == [True, False, True, True]
+    st, _ = _ww_ticks(monkeypatch, tmp_path, [(e, None)])            # ohne Phase dazwischen
+    assert st[0]["hyst_k"] == 3.0
+
+
+def test_stored_settings_keep_their_hysteresis_after_update(monkeypatch, tmp_path):
+    f, w = tmp_path / "cfg.json", tmp_path / "ww.json"
+    monkeypatch.setattr(main, "CONFIG_FILE", str(f))
+    monkeypatch.setattr(main, "WW_FILE", str(w))
+    main.migrate_config()                                            # ohne Datei: nichts anlegen
+    assert not f.exists()
+
+    def after(cfg):
+        f.write_text(json.dumps(cfg), encoding="utf-8")
+        main.migrate_config()
+        c = main.load_config()
+        main.validate(c)
+        return c["ww_hyst_mode"], c["ww_hyst_k"], c["ww_entity_hyst"]
+    assert after({"ww_entity_hyst": "number.p32"}) == ("entity", 2.0, "number.p32")
+    assert after({"interval_s": 5}) == ("entity", 2.0, main.DEFAULTS["ww_entity_hyst"])
+    assert after({"ww_entity_hyst": ""}) == ("manual", 2.0, "")      # leer = letzter Wert, anfangs 2 K
+    w.write_text(json.dumps({"hyst_k": 3.0, "phases": []}), encoding="utf-8")
+    assert after({"ww_entity_hyst": ""}) == ("manual", 3.0, "")
+    assert after({"ww_entity_hyst": "", "ww_hyst_mode": "manual", "ww_hyst_k": 2.5}) == ("manual", 2.5, "")

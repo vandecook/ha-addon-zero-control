@@ -434,3 +434,36 @@ def test_warn_counts_only_if_active_until_stop():
 def test_old_warn_rating_is_derived_from_max_duration():
     o = WWObserver(history={"phases": [dict(_old_phase(46.1), warn_lead_s=v) for v in (100, 300)]})
     assert (o.learned()["warn_before_n"], o.learned()["warn_expired_n"]) == (1, 1)
+
+
+def _rated(hyst, t_end, overrun):
+    return dict(_old_phase(t_end), hyst_k=hyst, overrun_s=overrun)
+
+
+def test_corrected_hysteresis_restates_only_wrongly_rated_phases():
+    # WP lief mit 3 K, eingestellt waren 2 K: Endtemperatur passt nur zu 3 K
+    o = WWObserver(history={"hyst_k": 2.0, "phases": [_rated(2.0, 47.1, 240), _rated(2.0, 46.1, 40)]})
+    o.set_hysteresis(3.0)
+    wrong, real = o.phases
+    assert wrong["hyst_k"] == 3.0 and wrong["overrun_s"] == 55 and wrong["hyst_fix"]
+    assert real["hyst_k"] == 2.0 and real["overrun_s"] == 40 and "hyst_fix" not in real    # WP wurde verstellt
+    assert o._warn_bias_samples() == [-66]
+    o.set_hysteresis(2.0)                                            # zurück: beide Phasen passen schon
+    assert wrong["hyst_k"] == 3.0 and real["hyst_k"] == 2.0
+
+
+def test_too_large_hysteresis_is_corrected_downwards():
+    p = _rated(3.0, 46.1, None)                                      # 46,9 nie erreicht, WP stoppte mit 2 K
+    p["curve"].update(stop_t=46.9, reach=None, T=[[0, 41.0], [940, 45.8], [970, 46.0], [1000, 46.1]])
+    o = WWObserver(history={"hyst_k": 3.0, "phases": [p]})
+    o.set_hysteresis(2.0)
+    p = o.phases[0]
+    assert (p["hyst_k"], p["overrun_s"], p["curve"]["stop_t"], p["hyst_fix"]) == (2.0, 45, 45.9, True)
+
+
+def test_phase_with_changed_soll_is_not_restated():
+    p = _rated(2.0, 47.1, None)
+    p["curve"]["soll"] = 42.0
+    o = WWObserver(history={"hyst_k": 2.0, "phases": [p]})
+    o.set_hysteresis(3.0)
+    assert o.phases[0]["hyst_k"] == 2.0 and "hyst_fix" not in o.phases[0]

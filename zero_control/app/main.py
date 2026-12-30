@@ -107,7 +107,10 @@ DEFAULTS = {
     "ww_entity_temp": "sensor.erdgeschoss_technikraum_lwz303_warmwasser_isttemperatur",
     "ww_entity_soll": "sensor.erdgeschoss_technikraum_lwz303_warmwasser_sollwert_aktuell",
     "ww_entity_pump": "binary_sensor.erdgeschoss_technikraum_lwz303_warmwasserpumpe",
-    # Hysterese der WW-Bereitung (LWZ: P32); leer oder nicht lesbar = letzter Wert, anfangs 2 K
+    # Hysterese der WW-Bereitung: "manual" = fester Wert ww_hyst_k, "entity" = laufend aus ww_entity_hyst (LWZ: P32);
+    # Entität nicht lesbar oder unplausibel = letzter gültiger Wert, anfangs 2 K
+    "ww_hyst_mode": "entity",
+    "ww_hyst_k": 2.0,
     "ww_entity_hyst": "number.erdgeschoss_technikraum_lwz303_p32_warmwasser_hysterese",
     "ww_entity_comp": "binary_sensor.erdgeschoss_technikraum_lwz303_verdichter",
     "ww_publish": True,
@@ -140,7 +143,7 @@ NUM_RANGES = {"interval_s": (1, 60), "grid_limit_w": (0, 5000), "safety_margin_w
               "deadband_w": (0, 100), "limit_resend_s": (0, 3600), "amis_max_age_s": (0, 3600),
               "ww_interval_s": (1, 60), "hk_interval_s": (1, 60),
               "ww_reduce_pct": (0, 100), "ww_warn_lead_s": (10, 600), "ww_warn_max_s": (10, 1800),
-              "ww_warn_rest_w": (0, 1000)}
+              "ww_warn_rest_w": (0, 1000), "ww_hyst_k": (ObsConfig.hyst_min_k, ObsConfig.hyst_max_k)}
 ENTITY_KEYS = ["sensor_grid_out", "sensor_grid_in", "limit_entity", "ww_entity_temp", "ww_entity_soll",
                "ww_entity_pump", "ww_entity_comp"]
 HK_ENTITY_KEYS = ["hk_entity_pump", "hk_entity_defrost", "hk_entity_last_run"]   # optional, leer erlaubt
@@ -191,6 +194,9 @@ def validate(new: dict) -> dict:
         elif k == "limit_mode":
             if v not in ("mqtt", "entity"):
                 raise ValueError("limit_mode: mqtt oder entity")
+        elif k == "ww_hyst_mode":
+            if v not in ("manual", "entity"):
+                raise ValueError("ww_hyst_mode: manual oder entity")
         elif k == "mqtt_topic":
             if not isinstance(v, str) or len(v) > 200:
                 raise ValueError("mqtt_topic ungültig")
@@ -211,6 +217,8 @@ def validate(new: dict) -> dict:
         out[k] = v
     if not out["dry_run"] and out["limit_mode"] == "mqtt" and not out["mqtt_topic"].strip():
         raise ValueError("MQTT-Topic nötig, bevor der Live-Modus aktiv sein kann")
+    if out["ww_hyst_mode"] == "entity" and not out["ww_entity_hyst"]:
+        raise ValueError("WW-Hysterese: Entität wählen oder auf manuell umstellen")
     if out["inverter_min_w"] > out["inverter_max_w"]:
         raise ValueError("WR-Minimum darf nicht über dem Maximum liegen")
     if out["safety_margin_w"] >= out["grid_limit_w"] and out["grid_limit_w"] > 0:
@@ -266,6 +274,21 @@ def save_config(cfg: dict) -> None:
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
     os.replace(tmp, CONFIG_FILE)
+
+
+def migrate_config() -> None:
+    """Einstellungen vor ww_hyst_mode mit leerer Hysterese-Entität ("letzter Wert gilt") auf manuell mit
+    genau diesem Wert umstellen. Alle anderen lesen weiter die Entität (Vorgabe von ww_hyst_mode)."""
+    try:
+        with open(CONFIG_FILE, encoding="utf-8") as f:
+            cfg = json.load(f)
+        if not isinstance(cfg, dict) or "ww_hyst_mode" in cfg or cfg.get("ww_entity_hyst") != "":
+            return
+        k = _load_ww_history().get("hyst_k")
+        save_config(dict(cfg, ww_hyst_mode="manual", ww_hyst_k=DEFAULTS["ww_hyst_k"] if k is None else k))
+    except (OSError, ValueError) as e:
+        if not isinstance(e, FileNotFoundError):
+            print(f"Einstellungen nicht umgestellt: {e}", flush=True)
 
 
 # ---------- Home Assistant ----------
@@ -695,8 +718,21 @@ def _phase_key(obs: WWObserver):
     return p.get("start"), "warn_lead_s" in p
 
 
+def ww_hysteresis(o: dict):
+    """(Hysterese in K oder None, Störung als Text oder None); im manuellen Modus wird keine Entität gelesen."""
+    if o["ww_hyst_mode"] == "manual":
+        return o["ww_hyst_k"], None
+    k = _num_opt(o["ww_entity_hyst"])
+    if k is None:
+        return None, "Entität nicht lesbar"
+    lo, hi = NUM_RANGES["ww_hyst_k"]
+    if not lo <= k <= hi:
+        return None, f"Entität meldet {k:g} K, erlaubt sind {lo:g} bis {hi:g} K"
+    return k, None
+
+
 def ww_loop() -> None:
-    obs, saved, published = None, (None, False), {}
+    obs, saved, saved_hyst, published = None, (None, False), None, {}
     while True:
         o = load_config()
         try:
@@ -707,11 +743,17 @@ def ww_loop() -> None:
                 continue
             if obs is None:
                 obs = WWObserver(ObsConfig(), _load_ww_history()); saved = _phase_key(obs)
+                saved_hyst = obs.hyst_k
                 ww_obs["obs"] = obs
             now = time.time()
             obs.cfg.warn_gap_s = 2 * o["interval_s"] + o["ww_interval_s"]
             obs.cfg.warn_max_s = o["ww_warn_max_s"]
-            obs.set_hysteresis(_num_opt(o["ww_entity_hyst"]))
+            hyst, hyst_problem = ww_hysteresis(o)
+            obs.set_hysteresis(hyst)
+            if obs.hyst_k != saved_hyst:                # sofort sichern: gilt nach einem Neustart als letzter Wert
+                print(f"WW-Hysterese: {saved_hyst:g} -> {obs.hyst_k:g} K", flush=True)
+                saved_hyst = obs.hyst_k
+                _save_ww_history(obs)
             ps = [get_w(e) for e in o["ww_entities_power"]]
             power = sum(p for p in ps if p is not None) if any(p is not None for p in ps) else None
             obs.update(now, get_w(o["ww_entity_temp"]), get_w(o["ww_entity_soll"]),
@@ -719,7 +761,8 @@ def ww_loop() -> None:
                        _num_opt(o["ww_entity_heat"]), _num_opt(o["ww_entity_el"]))
             snap = obs.snapshot(now)
             with lock:
-                ww_status.clear(); ww_status.update(snap, enabled=True, msg="ok")
+                ww_status.clear(); ww_status.update(snap, enabled=True, msg="ok",
+                                                   hyst_mode=o["ww_hyst_mode"], hyst_problem=hyst_problem)
             if o["ww_publish"]:
                 publish_ww(o, snap, published)
             key = _phase_key(obs)
@@ -978,6 +1021,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
+    migrate_config()
     cfg = load_config()
     print(f"Start Version {VERSION or 'unbekannt'}: Limit {cfg['grid_limit_w']} W, Reserve {cfg['safety_margin_w']} W, Ziel {cfg['target_feed_in_w']} W, "
           f"dry_run={cfg['dry_run']}", flush=True)

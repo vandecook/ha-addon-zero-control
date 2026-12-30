@@ -91,6 +91,8 @@ class WWObserver:
         self.hyst_k = k
         self.bcfg.stop_k = round(k - self.cfg.hyst_offset_k, 2)      # gilt auch für self.est (gleiches Objekt)
         self.bcfg.start_k = round(k + self.cfg.hyst_offset_k, 2)
+        for p in self.phases:
+            self._refit_hysteresis(p, k)
         if self.phase is not None:            # Wechsel mitten in der Phase: neu rechnen, Überlauf nicht lernen
             self.phase["reach"] = None
             self.phase["no_overrun"] = self.phase["hyst_changed"] = True
@@ -104,7 +106,25 @@ class WWObserver:
         d = p["t_end"] - p["soll"]
         if not self.cfg.hyst_default_k + 0.5 <= d <= self.cfg.hyst_max_k:
             return
-        p["hyst_k"], p["hyst_fix"] = float(round(d)), True
+        self._apply_hysteresis(p, float(round(d)))
+
+    def _refit_hysteresis(self, p, k):
+        """Phase berichtigen, wenn ihre Endtemperatur zur neuen Hysterese k passt, aber nicht zu der, mit der sie
+        bewertet wurde (z. B. manueller Wert war falsch). Lief die WP damals wirklich anders, bleibt sie."""
+        if p.get("soll") is None or p.get("t_end") is None:
+            return
+        if (p.get("curve") or {}).get("soll", p["soll"]) != p["soll"]:       # Sollwert in der Phase gewechselt
+            return
+        d = p["t_end"] - p["soll"]
+
+        def fits(h):                          # Stopp knapp über der Schwelle (Überlauf); 0.05 = Rundung
+            return h - self.cfg.hyst_offset_k - 0.05 <= d < h + 0.5
+        if fits(k) and not fits(p.get("hyst_k", self.cfg.hyst_default_k)):
+            self._apply_hysteresis(p, k)
+
+    def _apply_hysteresis(self, p, k):
+        """Bewertung der Phase auf Hysterese k umstellen; der Prognosefehler zählt danach nicht mehr (hyst_fix)."""
+        p["hyst_k"], p["hyst_fix"] = k, True
         p["overrun_s"] = None
         c = p.get("curve") or {}
         if c.get("soll") != p["soll"] or c.get("end") is None:

@@ -188,7 +188,10 @@
       <select id="ww_publish"><option value="true">ja (Gerät „ZeroExporterPlus“ per MQTT)</option><option value="false">nein</option></select></label>
     <label>Speichertemperatur<input id="ww_entity_temp" list="ents"></label>
     <label>Soll-Temperatur aktuell<input id="ww_entity_soll" list="ents"></label>
-    <label>WW-Hysterese (z. B. LWZ P32, optional)<input id="ww_entity_hyst" list="ents" placeholder="leer = letzter Wert, anfangs 2 K"></label>
+    <label>Quelle der WW-Hysterese
+      <select id="ww_hyst_mode" onchange="hystMode()"><option value="manual">manueller Wert</option><option value="entity">HA-Entität</option></select></label>
+    <label id="ww_hyst_k_l">WW-Hysterese (K)<input type="number" id="ww_hyst_k" min="0.5" max="10" step="any" required></label>
+    <label id="ww_entity_hyst_l">WW-Hysterese: Entität (z. B. LWZ P32)<input id="ww_entity_hyst" list="ents" required></label>
     <label>WW-Pumpe (binary)<input id="ww_entity_pump" list="ents"></label>
     <label>Verdichter (binary)<input id="ww_entity_comp" list="ents"></label>
   </div>
@@ -224,9 +227,9 @@
 <script>
 // Relative Pfade, damit es hinter dem Ingress-Präfix funktioniert.
 const LISTS = ["sensor_inverter_ac", "sensor_inverter_uncontrolled", "sensors_observed_loads", "sensors_observed_states", "ww_entities_power"];
-const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","deadband_w","limit_resend_s","amis_max_age_s","ww_interval_s", "hk_interval_s","ww_reduce_pct","ww_warn_lead_s","ww_warn_max_s","ww_warn_rest_w"];
-const TEXTS = ["mqtt_topic","limit_entity","inverter_online_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_entity_hyst","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_defrost","hk_entity_last_run","ww_entity_heat","ww_entity_el"];
-let lists = {}, names = {}, towers = [];
+const NUMS = ["interval_s","target_feed_in_w","grid_limit_w","safety_margin_w","inverter_min_w","inverter_max_w","ramp_up_w_per_step","ramp_up_delay_s","deadband_w","limit_resend_s","amis_max_age_s","ww_interval_s", "hk_interval_s","ww_reduce_pct","ww_warn_lead_s","ww_warn_max_s","ww_warn_rest_w","ww_hyst_k"];
+const TEXTS = ["mqtt_topic","limit_entity","inverter_online_entity","sensor_grid_out","sensor_grid_in","limit_mode","ww_entity_temp","ww_entity_soll","ww_hyst_mode","ww_entity_hyst","ww_entity_pump","ww_entity_comp","hk_entity_pump","hk_entity_defrost","hk_entity_last_run","ww_entity_heat","ww_entity_el"];
+let lists = {}, names = {}, towers = [], cfg = {};
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -261,6 +264,16 @@ function addUnit(i) { towers[i].units.push({ name: "Speicher " + (towers[i].unit
 function moveUnit(i, j, k) { towers[k].units.push(...towers[i].units.splice(j, 1)); renderTowers(); }
 $("tower_add").onclick = () => { towers.push({ name: "Turm " + (towers.length + 1), soc_entity: "", zero_missing: true, count_entity: "", units: [] }); renderTowers(); };
 
+// Nur das Feld der gewählten Quelle zeigen; das andere behält seinen gespeicherten Wert.
+function hystMode() {
+  const manual = $("ww_hyst_mode").value === "manual";
+  [["ww_hyst_k", manual], ["ww_entity_hyst", !manual]].forEach(([k, on]) => {
+    $(k + "_l").style.display = on ? "" : "none";
+    $(k).disabled = !on;
+    if (!on) $(k).value = cfg[k];
+  });
+}
+
 async function load() {
   const [c, ents] = await Promise.all([fetch("api/config").then(r => r.json()), fetch("api/entities").then(r => r.json())]);
   $("ents").innerHTML = ents.map(e => { names[e.id] = e.name; return `<option value="${esc(e.id)}">${esc(e.name)} (${esc(e.state)})</option>`; }).join("");
@@ -270,7 +283,9 @@ async function load() {
   $("hk_enabled").value = String(c.hk_enabled);
   $("hk_publish").value = String(c.hk_publish);
   $("ww_warn_enabled").value = String(c.ww_warn_enabled);
+  cfg = c;
   NUMS.concat(TEXTS).forEach(k => $(k).value = c[k]);
+  hystMode();
   LISTS.forEach(k => { lists[k] = c[k].slice(); renderList(k); });
   towers = c.storage_towers; renderTowers();
 }
@@ -289,7 +304,7 @@ async function save(ev) {
   const j = await r.json();
   $("msg").className = j.ok ? "ok" : "err";
   $("msg").textContent = j.ok ? "Gespeichert – wird im nächsten Zyklus übernommen." : j.error;
-  if (j.ok) { refresh(); refreshRG(); }
+  if (j.ok) { cfg = j.config; refresh(); refreshRG(); }
   return false;
 }
 
@@ -351,7 +366,8 @@ async function refreshWW() {
                     ["Gesamtdauer ca.", mm(ph.expected_total_min)], ["Pumpe aus ca.", hhmm(ph.pump_off_ts)],
                     ["Verdichter-Stopp ca.", hhmm(ph.comp_stop_ts)]);
     else kv.push(["Nächste Dauer ca.", mm(w.expected_total_min)], ["Startet bei", n1(w.start_threshold) + " °C"]);
-    $("ww_kv").innerHTML = kv.map(([k, v]) => `<div>${k}<b>${v}</b></div>`).join("");
+    kv.push(["Hysterese", n1(w.hyst_k) + " K", w.hyst_problem ? "letzter Wert: " + w.hyst_problem : w.hyst_mode === "manual" ? "manuell" : "aus HA-Entität", w.hyst_problem]);
+    $("ww_kv").innerHTML = kv.map(([k, v, sub, bad]) => `<div>${k}<b>${v}</b>${sub ? `<small${bad ? ' class="err"' : ""}>${esc(sub)}</small>` : ""}</div>`).join("");
     if (w.T != null && w.start_threshold != null) {
       const lo = w.start_threshold - 1, hi = w.stop_threshold + 0.5, pc = v => Math.max(0, Math.min(100, (v - lo) / (hi - lo) * 100));
       $("ww_bar").innerHTML = `<i style="width:${pc(w.T)}%"></i><span style="left:${pc(w.start_threshold)}%"></span><span style="left:${pc(w.stop_threshold)}%"></span>`;
