@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import requests
 
-from controller import Config, Measurements, decide
+from controller import Config, Measurements, decide, limit_in_force
 from heizkreis import HeizkreisStatus
 from ww_observer import ObsConfig, WWObserver
 
@@ -438,6 +438,7 @@ def new_control_state():
         prev=None,            # zuletzt gesendetes (offline: berechnetes) Limit
         last_change=0.0,      # letzte Änderung des Limits, für die Anstiegsverzögerung
         last_sent=0.0,        # letztes gelungenes Senden, auch Wiederholungen
+        sent=deque(maxlen=200),  # wirklich gesendete Limits (Zeitpunkt, W), für limit_in_force
         warn={},              # siehe ww_announced
         # Was am WR gilt, ist unbekannt -> zuerst das Minimum senden; bleibt gesetzt, bis das Senden gelungen ist
         resync=True,
@@ -473,6 +474,7 @@ def failsafe(o: dict, st, online: bool, msg: str, inv=None, unc=None, grid_in=No
         try:
             if not o["dry_run"]:
                 set_limit(o, minimum)
+                st.sent.append((now, minimum))
             st.resync, st.was_offline, st.last_sent = False, False, now
         except requests.RequestException as e:
             st.resync = True     # Minimum im nächsten Takt erneut senden
@@ -497,6 +499,7 @@ def control_step(o: dict, st) -> None:
     target = (o["dry_run"], o["limit_mode"], o["mqtt_topic"], o["limit_entity"])
     if target != st.target:                  # im Dry-Run „gesendete“ Werte kennt der WR nicht
         st.target, st.resync = target, True
+        st.sent.clear()
     (grid_out, ts_out), (grid_in, ts_in) = get_w_ts(o["sensor_grid_out"]), get_w_ts(o["sensor_grid_in"])
     # WR nachts/offline "unavailable" = 0 W (kein Fail-safe)
     inv = sum(get_w(e) or 0.0 for e in o["sensor_inverter_ac"])
@@ -504,6 +507,7 @@ def control_step(o: dict, st) -> None:
     online = st.online = inverter_online(o)
     if not online:
         st.resync = st.was_offline = True
+        st.sent.clear()                      # nach einem Ausfall gilt am WR womöglich ein anderes Limit
     stale = grid_stale_s(o, time.time(), ts_out, ts_in)
     if grid_out is None or grid_in is None or stale is not None:
         why = "Messwert AMIS fehlt" if stale is None else f"AMIS meldet seit {stale:.0f} s nichts Neues"
@@ -520,7 +524,10 @@ def control_step(o: dict, st) -> None:
         wp = sum(p for p in ps if p is not None)
         drop = max(wp - o["ww_warn_rest_w"], 0.0)
     now = time.time()
-    d = decide(Measurements(grid_out, grid_in, inv, unc, observed, drop), cfg, st.prev, now - st.last_change)
+    # Jüngste Meldung von In und Out: Out meldet bei konstant 0 W womöglich lange nichts
+    measured_at = max((t for t in (ts_out, ts_in) if t is not None), default=now)
+    in_force = limit_in_force(st.sent, measured_at)
+    d = decide(Measurements(grid_out, grid_in, inv, unc, observed, drop, in_force), cfg, st.prev, now - st.last_change)
     new, msg, brake = int(round(d.limit_w)), d.reason, d.reason.startswith("NOTBREMSE")
     if not online:                # weiterrechnen und anzeigen, aber nicht senden
         msg += f" – {new} W nicht gesendet (WR offline)"
@@ -538,6 +545,7 @@ def control_step(o: dict, st) -> None:
         try:
             if not o["dry_run"]:
                 set_limit(o, new)
+                st.sent.append((now, new))
             if changed:           # Wiederholungen dürfen die Anstiegsverzögerung nicht neu starten
                 st.last_change = now
             st.prev, st.last_sent, st.resync, st.was_offline = float(new), now, False, False

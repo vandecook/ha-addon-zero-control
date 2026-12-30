@@ -1,6 +1,11 @@
 """Regelkern: reine Funktionen, ohne HA-Abhängigkeit (gut testbar)."""
 from dataclasses import dataclass, field
 
+# Ein gesendetes Limit zeigt sich erst nach dieser Zeit in AMIS Out (Funk, WR-Rampe, Messung): frühestens / spätestens.
+# Am 29.12.2026 gemessen etwa 2,3 s; das Fenster deckt Schwankungen ab.
+LIMIT_EFFECT_MIN_S = 1.5
+LIMIT_EFFECT_MAX_S = 5.0
+
 
 @dataclass
 class Config:
@@ -23,6 +28,7 @@ class Measurements:
     uncontrolled_ac_w: float = 0.0   # AC-Leistung ungeregelter WR (HMS-400), nur Bilanz
     observed_loads_w: dict = field(default_factory=dict)  # WP, Klima ... (nur Beobachtung)
     announced_drop_w: float = 0.0    # WP-Leistung, die laut WW-Schätzer gleich wegfällt (0 = keine Ankündigung)
+    limit_in_force_w: float | None = None  # Limit, das bei der AMIS-Messung wirkte (limit_in_force); None = unbekannt
 
 
 @dataclass
@@ -44,6 +50,22 @@ def house_load(m: Measurements) -> float:
     return max(m.inverter_ac_w + m.uncontrolled_ac_w - net_out, 0.0)
 
 
+def limit_in_force(sent, measured_at: float) -> float | None:
+    """Kleinstes Limit, das bei der AMIS-Messung um measured_at gewirkt haben kann; None = keines bekannt.
+
+    sent: gesendete Limits als (Zeitpunkt, W), älteste zuerst. Welches genau wirkte, ist wegen des schwankenden Verzugs
+    offen, daher zählt das kleinste im Fenster samt dem, das zu dessen Beginn schon galt."""
+    before, window = None, []
+    for ts, watts in sent:
+        if ts <= measured_at - LIMIT_EFFECT_MAX_S:
+            before = watts
+        elif ts <= measured_at - LIMIT_EFFECT_MIN_S:
+            window.append(watts)
+    if before is not None:
+        window.append(before)
+    return min(window, default=None)
+
+
 def decide(m: Measurements, cfg: Config, prev_limit_w: float,
            seconds_since_change: float) -> Decision:
     net_out = m.grid_out_w - m.grid_in_w
@@ -58,7 +80,10 @@ def decide(m: Measurements, cfg: Config, prev_limit_w: float,
     # Harte Grenze: AMIS Out selbst, nicht der Saldo (Bezug auf anderen Phasen hebt sie nicht auf).
     # Der WR erhöht Out höchstens um seine Mehrleistung. Bezogen wird auf die gemessene WR-Leistung, nicht auf das
     # letzte Limit: So bleibt Out auch dann unter der Grenze, wenn der WR erst später bis zum Limit hochfährt.
-    out_cap = m.inverter_ac_w + cfg.grid_limit_w - cfg.safety_margin_w - m.grid_out_w
+    # Die WR-Messung ist aber einige Sekunden älter als Out. Nach einer Absenkung ist sie noch hoch, Out schon niedrig:
+    # Dann zählt das Limit, das bei der Out-Messung wirkte. Der kleinere Wert lockert die Grenze nie.
+    inv_at_out = m.inverter_ac_w if m.limit_in_force_w is None else min(m.inverter_ac_w, m.limit_in_force_w)
+    out_cap = inv_at_out + cfg.grid_limit_w - cfg.safety_margin_w - m.grid_out_w
     limited = out_cap < min(target, cfg.inverter_max_w)
     target = min(max(min(target, out_cap), cfg.inverter_min_w), cfg.inverter_max_w)
 
